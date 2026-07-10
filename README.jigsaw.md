@@ -122,9 +122,40 @@ model removes both problems (measured on the smoke trace: bundle events
 2. **[done] Receiver-side delivery hook in RdmaHw.**
 3. **[done] JigSaw replay application pair** — all local costs default 0.
 4. **[done] Trace input + calibration topology + smoke run.**
-5. **Calibration against the testbed** — fill the `JIGSAW_*_NS_*` cost
-   parameters from the C.1 measurements, tune link/NIC delays until the
-   uncongested sweep matches measured Figs. 1a/1b, then freeze.
-6. **Congestion experiments** — fat-tree topologies (2-/3-tier), background
-   load from `traffic_gen/` CDFs at 30/50/70/90 %, incast and PFC
-   pause-storm scenarios; JigSaw-hw vs. sw-forwarder cost parameterizations.
+5. **[done] Experiment harness** (`experiments/`) — see below. Decision: no
+   testbed cost parameters needed; with all local costs 0 the simulation
+   isolates *network-induced* degradation (the question C.3 actually asks),
+   and the uncongested fat-tree run is the baseline every scenario is
+   normalized against. The `JIGSAW_*` knobs remain available if endpoint
+   costs are ever wanted.
+6. **Run the sweep + plot** — one figure, two panels: (a) median/p95/p99
+   event slowdown vs. background load (WebSearch CDF, 30–90 %, DCQCN+PFC,
+   cross-pod 3-tier placement — doubles as the multi-tier answer to
+   review A.2); (b) incast into the device's ToR (PFC pause pressure).
+   Optional text numbers: rerun one load point with CC_MODE 3/7 (HPCC/
+   TIMELY) for a robustness sentence.
+
+## Experiments (`experiments/`)
+
+- `gen_fattree.py` — k=4 fat-tree (16 hosts, 20 switches, 100G, 1:1);
+  JigSaw host = node 0 (pod 0), device = node 15 (pod 3): full 3-tier
+  cross-pod path.
+- `run_experiments.sh` — generates topology, WebSearch background flow
+  files at the requested loads (flows touching the JigSaw nodes are
+  filtered out, so degradation comes from the fabric, not endpoint NIC
+  contention), the incast pattern (8×1 MiB every 1 ms into host 14, which
+  shares the device's ToR), the per-scenario configs, and runs everything:
+  `nix-shell --run "experiments/run_experiments.sh 30 50 70 90"`.
+- `gen_incast.py` — the incast flow generator.
+- `analyze.py` — joins each scenario's per-event durations against the
+  uncongested baseline by (app, run, event); reports median/p95/p99
+  slowdown per scenario, per-app medians, and PFC pause counts from the
+  pfc logs (evidence the lossless machinery actually engaged):
+  `python3 experiments/analyze.py`.
+
+Addressing the reviewer's named RoCE mechanisms: DCQCN is this simulator's
+reference implementation (CC_MODE 1), PFC is 802.1Qbb in qbb-net-device
+with the Broadcom shared-buffer switch model, ECN uses the per-linkspeed
+KMIN/KMAX/PMAX profiles, transport is RC with go-back-N — the deployed
+RoCEv2 stack. The persistent-QP change sits above all of it; JigSaw's
+streams are ordinary QPs that get marked, rate-limited and paused.

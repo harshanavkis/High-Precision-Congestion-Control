@@ -8,3 +8,7 @@ simulation/mix/jigsaw/calib_pfc.txt
 simulation/mix/jigsaw/calib_qlen.txt
 simulation/mix/jigsaw/calib_events.txt
 simulation/mix/jigsaw/calib_vortex_events.txt
+simulation/mix/jigsaw/bg_*.txt
+simulation/mix/jigsaw/config_exp_*.txt
+simulation/mix/jigsaw/exp_*
+simulation/mix/jigsaw/topo_fat_k4.txt
