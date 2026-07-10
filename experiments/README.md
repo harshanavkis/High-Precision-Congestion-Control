@@ -6,9 +6,72 @@ induced** — the question the review actually asks. The uncongested fat-tree
 run (`load0`) is the baseline all scenarios are normalized against.
 
 ```
-nix-shell --run "experiments/run_experiments.sh 30 50 70 90"   # run all
+nix-shell --run "experiments/run_experiments.sh 30 50 70 90"   # run all (SEEDS="1 2 3" default)
 python3 experiments/analyze.py                                  # tables
+python3 experiments/plot_experiments.py                         # figure
 ```
+
+## Methodology (paper text source)
+
+**Simulator.** We use the DCQCN authors' packet-level ns-3 simulator as
+released with HPCC [SIGCOMM'19], which implements RoCEv2 RC transport with
+go-back-N, DCQCN (the reference implementation), PFC (802.1Qbb) with a
+Broadcom-style shared-buffer switch model, and ECN. The simulator is
+unmodified except for an auditable extension: a receiver-side delivery
+notification and *persistent* queue pairs that applications append bytes
+to, so a long-lived RC connection can be modeled (stock QPs are one-shot
+flows). Configuration follows the HPCC defaults: 100 Gbps links, 1 µs
+propagation, 1000 B packets, DCQCN with the per-linkspeed ECN thresholds
+(KMIN 400 KB / KMAX 1600 KB / PMAX 0.2 at 100 G), dynamic PFC thresholds,
+32 MB shared buffer.
+
+**JigSaw traffic model.** We replay JigSaw's device interactions with
+their real dependencies. The single RC QP of the real system provides one
+ordered channel per direction; we model it as two persistent byte streams.
+Per trace event the host appends [H2D payload][MMIO setup writes +
+trigger][status polls...] to the host→device stream — so a trigger can
+never overtake its payload, a poll can never observe the previous event's
+status, polls queue behind in-flight payloads, and congestion-control
+state persists across events exactly as on a real connection. D2H payloads
+travel on the device→host stream; poll responses are 64 B messages whose
+done/pending value is signaled out-of-band (simulated packets carry no
+payload data), with the host joining on the D2H stream frontier before
+acting on "done" — preserving the placement-ordering semantics of real RC.
+Status polling is strictly serialized, like the guest's blocking MMIO
+reads. All endpoint-local costs (staging copies, device DMA, compute) are
+set to 0, which models the **hardware JigSaw** (the controllers add no
+endpoint latency): measured slowdowns isolate what the *network* does to
+JigSaw's traffic pattern. The software forwarder is evaluated on the real
+testbed, not in simulation; the endpoint-cost knobs exist but are unused
+here.
+
+**Workload.** The 20 Vortex OpenCL applications from the end-to-end
+evaluation (384 trace events; transfer sizes clamped and 64 B-rounded
+identically to the testbed harness), replayed 3× per scenario to sample
+different congestion phases. Events execute back-to-back per application.
+
+**Topology and placement.** k=4 fat-tree: 16 hosts, 20 switches, 1:1
+oversubscription. The JigSaw host (node 0) and device (node 15) sit in
+different pods, so every JigSaw byte crosses the full three tiers
+(edge–agg–core–agg–edge) — a cross-rack, cross-pod path.
+
+**Background traffic.** WebSearch flow-size CDF with per-host Poisson
+arrivals at 30/50/70/90 % of link capacity, all-to-all among the 14
+non-JigSaw hosts; the JigSaw nodes carry only JigSaw traffic, so
+degradation comes from shared fabric queues, not endpoint NIC contention.
+Backgrounds are generated with fixed seeds (3 seeds per load level;
+same-seed flow files are byte-identical) and start 10 ms before the
+replay for warm-up. The incast scenario is deterministic: 12 senders
+burst 4 MiB each every 4 ms into the host sharing the device's ToR;
+the 48 MiB aggregate burst exceeds the 32 MB shared buffer, engaging PFC
+pause propagation (a smaller 8×1 MiB incast stays below the dynamic
+thresholds and is absorbed by ECN/DCQCN alone).
+
+**Metric.** Per-event slowdown: each replayed event's duration divided by
+the same event's duration in the uncongested baseline (joined by
+application, run, and event index). We report pooled median/p95/p99 per
+scenario family, across-seed ranges, and PFC pause counts from the switch
+logs as evidence the lossless machinery engaged.
 
 ## Topology: k=4 fat-tree (`gen_fattree.py`)
 
