@@ -2,3 +2,8 @@ simulation/build/
 simulation/.lock-waf_linux2_build
 simulation/.waf-*/
 *.pyc
+simulation/mix/jigsaw/calib_mix.tr
+simulation/mix/jigsaw/calib_fct.txt
+simulation/mix/jigsaw/calib_pfc.txt
+simulation/mix/jigsaw/calib_qlen.txt
+simulation/mix/jigsaw/calib_events.txt
