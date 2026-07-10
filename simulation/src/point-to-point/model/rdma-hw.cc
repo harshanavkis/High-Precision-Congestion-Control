@@ -202,6 +202,10 @@ void RdmaHw::Setup(QpCompleteCallback cb){
 	m_qpCompleteCallback = cb;
 }
 
+void RdmaHw::SetRxDeliveredCallback(RxDeliveredCallback cb){
+	m_rxDeliveredCallback = cb;
+}
+
 uint32_t RdmaHw::GetNicIdxOfQp(Ptr<RdmaQueuePair> qp){
 	auto &v = m_rtTable[qp->dip.Get()];
 	if (v.size() > 0){
@@ -311,6 +315,10 @@ int RdmaHw::ReceiveUdp(Ptr<Packet> p, CustomHeader &ch){
 	rxQp->m_milestone_rx = m_ack_interval;
 
 	int x = ReceiverCheckSeq(ch.udp.seq, rxQp, payload_size);
+	// ReceiverCheckSeq returns 1 or 5 iff the in-order delivery frontier
+	// advanced — notify the application of the new delivered byte count.
+	if ((x == 1 || x == 5) && !m_rxDeliveredCallback.IsNull())
+		m_rxDeliveredCallback(ch.sip, ch.udp.sport, ch.udp.dport, ch.udp.pg, rxQp->ReceiverNextExpectedSeq);
 	if (x == 1 || x == 2){ //generate ACK or NACK
 		qbbHeader seqh;
 		seqh.SetSeq(rxQp->ReceiverNextExpectedSeq);

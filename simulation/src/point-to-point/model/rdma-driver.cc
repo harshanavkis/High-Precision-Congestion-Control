@@ -64,6 +64,10 @@ void RdmaDriver::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4A
 	m_rdma->AddQueuePair(size, pg, sip, dip, sport, dport, win, baseRtt, notifyAppFinish);
 }
 
+void RdmaDriver::SetRxDeliveredCallback(RdmaHw::RxDeliveredCallback cb){
+	m_rdma->SetRxDeliveredCallback(cb);
+}
+
 void RdmaDriver::QpComplete(Ptr<RdmaQueuePair> q){
 	m_traceQpComplete(q);
 }

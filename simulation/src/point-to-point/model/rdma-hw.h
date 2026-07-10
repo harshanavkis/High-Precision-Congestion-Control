@@ -46,6 +46,14 @@ public:
 	typedef Callback<void, Ptr<RdmaQueuePair> > QpCompleteCallback;
 	QpCompleteCallback m_qpCompleteCallback;
 
+	// receiver-side delivery callback: (sip, sport, dport, pg, in-order bytes
+	// delivered so far on this rx qp). The stock simulator only reports flow
+	// completion at the sender; request-response applications need to know
+	// when a message has fully arrived at the receiver.
+	typedef Callback<void, uint32_t, uint16_t, uint16_t, uint16_t, uint64_t> RxDeliveredCallback;
+	RxDeliveredCallback m_rxDeliveredCallback;
+	void SetRxDeliveredCallback(RxDeliveredCallback cb);
+
 	void SetNode(Ptr<Node> node);
 	void Setup(QpCompleteCallback cb); // setup shared data and callbacks with the QbbNetDevice
 	static uint64_t GetQpKey(uint32_t dip, uint16_t sport, uint16_t pg); // get the lookup key for m_qpMap
