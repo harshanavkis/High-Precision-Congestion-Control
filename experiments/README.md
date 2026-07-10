@@ -94,9 +94,16 @@ Per scenario `mix/jigsaw/exp_<scenario>_*`:
 `analyze.py` prints: per-scenario median/p95/p99 event slowdown vs.
 `load0`, total replay time, PFC pause counts, and per-app median slowdowns.
 
-## Paper figure (planned)
+## Paper figure
 
-One figure, two panels:
+`plot_experiments.py` (style follows jigsaw-overall/plot_benchmarks.py;
+needs numpy+matplotlib, e.g. `nix-shell -p "python3.withPackages (p: [p.numpy p.matplotlib])"`):
+
+```
+python3 experiments/plot_experiments.py   # -> experiments/fig_congestion.{png,pdf}
+```
+
+Two panels:
 - **(a)** median/p95/p99 event slowdown vs. background load (x = 30..90 %).
   Cross-pod placement makes this simultaneously the multi-tier/cross-rack
   answer to review A.2.
