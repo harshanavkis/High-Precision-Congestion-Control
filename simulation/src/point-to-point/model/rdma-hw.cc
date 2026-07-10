@@ -261,6 +261,23 @@ void RdmaHw::AddQueuePair(uint64_t size, uint16_t pg, Ipv4Address sip, Ipv4Addre
 	m_nic[nic_idx].dev->NewQp(qp);
 }
 
+Ptr<RdmaQueuePair> RdmaHw::CreatePersistentQp(uint16_t pg, Ipv4Address sip, Ipv4Address dip, uint16_t sport, uint16_t dport, uint32_t win, uint64_t baseRtt){
+	// same setup as AddQueuePair, but with an effectively infinite size so
+	// the QP never completes; the application grows m_posted via PostBytes
+	AddQueuePair(1ULL << 62, pg, sip, dip, sport, dport, win, baseRtt, Callback<void>());
+	Ptr<RdmaQueuePair> qp = GetQp(dip.Get(), sport, pg);
+	qp->m_posted = 0;
+	return qp;
+}
+
+void RdmaHw::PostBytes(Ptr<RdmaQueuePair> qp, uint64_t bytes){
+	qp->m_posted += bytes;
+	// wake the NIC without touching m_nextAvail (unlike NewQp), so the
+	// congestion-control pacing state is respected
+	uint32_t nic_idx = GetNicIdxOfQp(qp);
+	m_nic[nic_idx].dev->TriggerTransmit();
+}
+
 void RdmaHw::DeleteQueuePair(Ptr<RdmaQueuePair> qp){
 	// remove qp from the m_qpMap
 	uint64_t key = GetQpKey(qp->dip.Get(), qp->sport, qp->m_pg);

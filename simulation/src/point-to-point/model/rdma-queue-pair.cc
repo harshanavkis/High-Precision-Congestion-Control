@@ -28,6 +28,7 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
 	dport = _dport;
 	m_size = 0;
 	snd_nxt = snd_una = 0;
+	m_posted = 0;
 	m_pg = pg;
 	m_ipid = 0;
 	m_win = 0;
@@ -70,6 +71,7 @@ RdmaQueuePair::RdmaQueuePair(uint16_t pg, Ipv4Address _sip, Ipv4Address _dip, ui
 
 void RdmaQueuePair::SetSize(uint64_t size){
 	m_size = size;
+	m_posted = size;
 }
 
 void RdmaQueuePair::SetWin(uint32_t win){
@@ -89,7 +91,9 @@ void RdmaQueuePair::SetAppNotifyCallback(Callback<void> notifyAppFinish){
 }
 
 uint64_t RdmaQueuePair::GetBytesLeft(){
-	return m_size >= snd_nxt ? m_size - snd_nxt : 0;
+	// m_posted == m_size for ordinary one-shot QPs; persistent QPs (jigsaw)
+	// have a huge m_size and grow m_posted as the application appends bytes.
+	return m_posted >= snd_nxt ? m_posted - snd_nxt : 0;
 }
 
 uint32_t RdmaQueuePair::GetHash(void){

@@ -11,7 +11,56 @@ the full methodology.
 Everything JigSaw-specific is an auditable diff on top of the unmodified
 upstream history (`git log --author` or diff against upstream master).
 
+## Modeling the RC QP (design rationale)
+
+The real JigSaw connection is **one long-lived RC QP**. RC ordering is per
+direction — the host's send queue orders all host→device messages among
+themselves, the device's orders device→host — so semantically the QP is two
+independent ordered channels. The simulation mirrors this with **two
+persistent byte-stream QPs** (a small extension to the stock simulator,
+where a QP is otherwise a one-shot fixed-size flow):
+
+- **host→device stream:** per event, `[h2d payload][setup+trigger][poll]
+  [poll]…` appended back-to-back with no artificial waits. This is exactly
+  the real send-queue order: the trigger can never overtake the payload, a
+  poll can never overtake the trigger or the status-clear write, a poll
+  queues behind an in-flight payload, and — critically — polls, ctrl and
+  payloads share the stream's **DCQCN/CC state**, which persists across
+  events like a real connection (a rate-limited payload burst slows the
+  polls that follow it).
+- **device→host stream:** D2H payloads, same properties.
+- **Poll responses** are the one thing that cannot ride the streams: the
+  response *value* (done vs. pending) must be visible to the application,
+  but simulated packets carry no data. Each response is a separate 64 B
+  one-shot QP whose dport encodes done/pending. Semantics are preserved by
+  an explicit host-side join: "done" is never acted upon before the D2H
+  stream frontier covers the event's payload (the real system gets this
+  from same-QP placement ordering). Residual approximation: response
+  packets don't queue behind in-flight D2H payload bytes (64 B vs.
+  megabytes, identical across compared configurations).
+- Streams rotate per (run, trace-app) so the uint32 packet sequence space
+  is never exhausted; both endpoints rotate at the same script position.
+
+Earlier iterations modeled every message as its own one-shot QP and
+recovered ordering by waiting for the predecessor's ACK. That cost one
+artificial RTT per dependency and — worse — reset congestion-control state
+per message, losing the payload→poll rate coupling that motivates the
+dependent-replay methodology in the first place. The persistent-stream
+model removes both problems (measured on the smoke trace: bundle events
+19 µs → 10.9 µs with all local costs 0).
+
 ## Status log (newest first)
+
+### 5 — Persistent-stream RC QP model
+- Sim core: `RdmaQueuePair::m_posted` (append-based sending),
+  `RdmaHw::CreatePersistentQp` / `PostBytes` (wakes the NIC via
+  `TriggerTransmit`, preserving CC pacing — deliberately not `NewQp`,
+  which resets `m_nextAvail`).
+- Replay apps rewritten around the two streams (see "Modeling the RC QP").
+  Device parses the h2d stream against the shared deterministic script;
+  polling being strictly serialized makes the framing unambiguous.
+- Validated: smoke (6 events), full Vortex (20 apps / 384 events, sim time
+  9.3 ms → 7.7 ms vs. the ACK-wait model), 3-run stream-rotation test.
 
 ### 4 — Trace input, calibration topology, first end-to-end run
 - `traces/convert_traces.py` converts the Vortex trace set (`traces.hpp`

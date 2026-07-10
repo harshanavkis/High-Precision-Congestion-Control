@@ -1,12 +1,11 @@
 /*
  * JigSaw replay applications — implementation. See jigsaw-replay.h for the
- * traffic and ordering model.
+ * traffic and RC-QP model.
  */
 #include "jigsaw-replay.h"
 
 #include <stdio.h>
 #include <fstream>
-#include <sstream>
 
 #include "ns3/boolean.h"
 #include "ns3/double.h"
@@ -91,8 +90,8 @@ TypeId JigsawHostApp::GetTypeId(void)
 
 JigsawHostApp::JigsawHostApp()
 	: m_run(0), m_appIdx(0), m_evIdx(0),
-	  m_eventStartNs(0), m_eventPolls(0), m_eventDone(false),
-	  m_ctrlSeq(0), m_pollSeq(0), m_payloadSeq(0), m_respSeen(0),
+	  m_appRunSeq(0), m_d2hFrontier(0), m_d2hConsumed(0),
+	  m_eventStartNs(0), m_eventPolls(0), m_doneSeen(false), m_finishing(false),
 	  m_out(NULL), m_running(false)
 {
 }
@@ -104,14 +103,6 @@ JigsawHostApp::~JigsawHostApp()
 }
 
 void JigsawHostApp::NopThunk() {}
-void JigsawHostApp::PayloadSentThunk(JigsawHostApp *app) { app->PayloadSent(); }
-void JigsawHostApp::CtrlSentThunk(JigsawHostApp *app) { app->CtrlSent(); }
-
-void JigsawHostApp::SendFlow(uint64_t size, uint16_t sport, uint16_t dport, Callback<void> done)
-{
-	Ptr<RdmaDriver> rdma = GetNode()->GetObject<RdmaDriver>();
-	rdma->AddQueuePair(size, m_pg, m_localIp, m_peerIp, sport, dport, m_win, m_baseRtt, done);
-}
 
 void JigsawHostApp::StartApplication(void)
 {
@@ -123,8 +114,10 @@ void JigsawHostApp::StartApplication(void)
 		NS_FATAL_ERROR("JigsawHostApp: cannot open output file " << m_outFile);
 	}
 	fprintf(m_out, "# app run event kind h2d d2h cycles start_ns end_ns dur_ns polls\n");
-	GetNode()->GetObject<RdmaDriver>()->SetRxDeliveredCallback(
-			MakeCallback(&JigsawHostApp::RxDelivered, this));
+	Ptr<RdmaDriver> rdma = GetNode()->GetObject<RdmaDriver>();
+	rdma->SetRxDeliveredCallback(MakeCallback(&JigsawHostApp::RxDelivered, this));
+	m_h2dQp = rdma->m_rdma->CreatePersistentQp(m_pg, m_localIp, m_peerIp,
+			JigsawStreamSport(m_appRunSeq), JIGSAW_DPORT_STREAM_H2D, m_win, m_baseRtt);
 	m_running = true;
 	StartEvent();
 }
@@ -141,57 +134,36 @@ void JigsawHostApp::StartEvent()
 	const JigsawTraceEvent &ev = m_apps[m_appIdx].events[m_evIdx];
 	m_eventStartNs = Simulator::Now().GetNanoSeconds();
 	m_eventPolls = 0;
-	m_eventDone = false;
+	m_doneSeen = false;
+	m_finishing = false;
 
 	if (ev.h2d > 0) {
-		// staging copy into the NIC buffer, then push the payload; the
-		// trigger follows only once the payload is fully acknowledged
-		// (stand-in for the real system's same-QP ordering)
+		// staging copy into the NIC buffer, then everything goes onto the
+		// stream back-to-back — the stream's in-order delivery is the real
+		// system's same-QP ordering
 		double copy = m_hostCopyNsPerByte * (double)ev.h2d;
-		Simulator::Schedule(NanoSeconds(copy), &JigsawHostApp::PostPayload, this);
+		Simulator::Schedule(NanoSeconds(copy), &JigsawHostApp::PostEventBytes, this);
 	} else {
-		PostCtrl();
+		PostEventBytes();
 	}
 }
 
-void JigsawHostApp::PostPayload()
+void JigsawHostApp::PostEventBytes()
 {
 	const JigsawTraceEvent &ev = m_apps[m_appIdx].events[m_evIdx];
-	uint16_t sport = JIGSAW_SPORT_PAYLOAD_BASE + (m_payloadSeq++ % JIGSAW_SPORT_PAYLOAD_RANGE);
-	SendFlow(ev.h2d, sport, JIGSAW_DPORT_PAYLOAD,
-			MakeBoundCallback(&JigsawHostApp::PayloadSentThunk, this));
-}
-
-void JigsawHostApp::PayloadSent()
-{
-	PostCtrl();
-}
-
-void JigsawHostApp::PostCtrl()
-{
-	const JigsawTraceEvent &ev = m_apps[m_appIdx].events[m_evIdx];
-	uint16_t sport = JIGSAW_SPORT_CTRL_BASE + (m_ctrlSeq++ % JIGSAW_SPORT_CTRL_RANGE);
-	// The first poll starts only after the ctrl flow is acknowledged: in the
-	// real system the status-clear write travels on the same QP as the
-	// trigger and is therefore ordered before any poll — a poll must never
-	// observe the previous event's done status.
-	SendFlow(JigsawCtrlBytes(ev.kind), sport, JIGSAW_DPORT_CTRL,
-			MakeBoundCallback(&JigsawHostApp::CtrlSentThunk, this));
-}
-
-void JigsawHostApp::CtrlSent()
-{
+	Ptr<RdmaDriver> rdma = GetNode()->GetObject<RdmaDriver>();
+	if (ev.h2d > 0)
+		rdma->m_rdma->PostBytes(m_h2dQp, ev.h2d);
+	rdma->m_rdma->PostBytes(m_h2dQp, JigsawCtrlBytes(ev.kind));
 	PostPoll();
 }
 
 void JigsawHostApp::PostPoll()
 {
-	if (!m_running || m_eventDone)
+	if (!m_running || m_doneSeen)
 		return;
 	m_eventPolls++;
-	uint16_t sport = JIGSAW_SPORT_POLL_BASE + (m_pollSeq++ % JIGSAW_SPORT_POLL_RANGE);
-	SendFlow(JIGSAW_MMIO_BYTES, sport, JIGSAW_DPORT_POLL,
-			MakeCallback(&JigsawHostApp::NopThunk));
+	GetNode()->GetObject<RdmaDriver>()->m_rdma->PostBytes(m_h2dQp, JIGSAW_MMIO_BYTES);
 }
 
 void JigsawHostApp::RxDelivered(uint32_t sip, uint16_t sport, uint16_t dport, uint16_t pg, uint64_t delivered)
@@ -199,23 +171,38 @@ void JigsawHostApp::RxDelivered(uint32_t sip, uint16_t sport, uint16_t dport, ui
 	if (!m_running)
 		return;
 	if (dport == JIGSAW_DPORT_RESP_PEND) {
-		m_respSeen++;
 		if (m_pollGapNs > 0)
 			Simulator::Schedule(NanoSeconds(m_pollGapNs), &JigsawHostApp::PostPoll, this);
 		else
 			PostPoll();
 	} else if (dport == JIGSAW_DPORT_RESP_DONE) {
-		m_respSeen++;
-		if (m_eventDone)
-			return; // stale duplicate — cannot happen with serialized polls, be safe
-		m_eventDone = true;
-		const JigsawTraceEvent &ev = m_apps[m_appIdx].events[m_evIdx];
-		// D2H payload is in the NIC buffer once "done" is visible (the
-		// device pushes it before the done response); stage it out.
-		double copy = m_hostCopyNsPerByte * (double)ev.d2h;
-		Simulator::Schedule(NanoSeconds(copy), &JigsawHostApp::FinishEvent, this);
+		if (m_doneSeen)
+			return;
+		m_doneSeen = true;
+		TryFinish();
+	} else if (dport == JIGSAW_DPORT_STREAM_D2H) {
+		if (sport == JigsawStreamSport(m_appRunSeq) && delivered > m_d2hFrontier) {
+			m_d2hFrontier = delivered;
+			if (m_doneSeen)
+				TryFinish();
+		}
 	}
-	// payload deliveries (JIGSAW_DPORT_PAYLOAD) and background traffic are ignored
+}
+
+void JigsawHostApp::TryFinish()
+{
+	if (m_finishing)
+		return;
+	const JigsawTraceEvent &ev = m_apps[m_appIdx].events[m_evIdx];
+	// join: "done" must never be acted upon before the D2H payload has fully
+	// arrived (real RC placement guarantees this; here the response travels
+	// outside the stream, so join explicitly)
+	if (ev.d2h > 0 && m_d2hFrontier < m_d2hConsumed + ev.d2h)
+		return;
+	m_finishing = true;
+	// stage the payload out of the NIC buffer
+	double copy = m_hostCopyNsPerByte * (double)ev.d2h;
+	Simulator::Schedule(NanoSeconds(copy), &JigsawHostApp::FinishEvent, this);
 }
 
 void JigsawHostApp::FinishEvent()
@@ -226,6 +213,7 @@ void JigsawHostApp::FinishEvent()
 			m_apps[m_appIdx].name.c_str(), m_run, m_evIdx, ev.kind,
 			ev.h2d, ev.d2h, ev.cycles,
 			m_eventStartNs, end, end - m_eventStartNs, m_eventPolls);
+	m_d2hConsumed += ev.d2h;
 	NextEvent();
 }
 
@@ -246,8 +234,21 @@ void JigsawHostApp::NextEvent()
 				return;
 			}
 		}
+		RotateStream();
 	}
 	StartEvent();
+}
+
+void JigsawHostApp::RotateStream()
+{
+	// fresh streams per (run, app) keep the uint32 sequence space bounded;
+	// the device rotates at the same script position
+	m_appRunSeq++;
+	m_d2hFrontier = 0;
+	m_d2hConsumed = 0;
+	m_h2dQp = GetNode()->GetObject<RdmaDriver>()->m_rdma->CreatePersistentQp(
+			m_pg, m_localIp, m_peerIp,
+			JigsawStreamSport(m_appRunSeq), JIGSAW_DPORT_STREAM_H2D, m_win, m_baseRtt);
 }
 
 // ---------------------------------------------------------------------------
@@ -288,39 +289,20 @@ TypeId JigsawDeviceApp::GetTypeId(void)
 }
 
 JigsawDeviceApp::JigsawDeviceApp()
-	: m_run(0), m_appIdx(0), m_evIdx(0),
-	  m_done(false), m_busy(false), m_pendingPolls(0),
-	  m_respSeq(0), m_payloadSeq(0), m_running(false)
+	: m_run(0), m_appIdx(0), m_evIdx(0), m_finished(false),
+	  m_appRunSeq(0), m_h2dFrontier(0), m_eventBase(0), m_pollUnits(0),
+	  m_triggered(false), m_done(false), m_answerScheduled(false),
+	  m_respSeq(0), m_running(false)
 {
 }
 
 JigsawDeviceApp::~JigsawDeviceApp() {}
 
 void JigsawDeviceApp::NopThunk() {}
-void JigsawDeviceApp::PayloadSentThunk(JigsawDeviceApp *app) { app->PayloadSent(); }
-
-void JigsawDeviceApp::SendFlow(uint64_t size, uint16_t sport, uint16_t dport, Callback<void> done)
-{
-	Ptr<RdmaDriver> rdma = GetNode()->GetObject<RdmaDriver>();
-	rdma->AddQueuePair(size, m_pg, m_localIp, m_peerIp, sport, dport, m_win, m_baseRtt, done);
-}
 
 const JigsawTraceEvent *JigsawDeviceApp::CurrentEvent() const
 {
 	return &m_apps[m_appIdx].events[m_evIdx];
-}
-
-void JigsawDeviceApp::AdvanceEvent()
-{
-	m_evIdx++;
-	if (m_evIdx >= m_apps[m_appIdx].events.size()) {
-		m_evIdx = 0;
-		m_appIdx++;
-		if (m_appIdx >= m_apps.size()) {
-			m_appIdx = 0;
-			m_run++;
-		}
-	}
 }
 
 void JigsawDeviceApp::StartApplication(void)
@@ -328,10 +310,10 @@ void JigsawDeviceApp::StartApplication(void)
 	if (!JigsawParseTraceFile(m_traceFile, m_apps) || m_apps.empty()) {
 		NS_FATAL_ERROR("JigsawDeviceApp: cannot parse trace file " << m_traceFile);
 	}
-	GetNode()->GetObject<RdmaDriver>()->SetRxDeliveredCallback(
-			MakeCallback(&JigsawDeviceApp::RxDelivered, this));
-	m_busy = false;
-	m_done = false;
+	Ptr<RdmaDriver> rdma = GetNode()->GetObject<RdmaDriver>();
+	rdma->SetRxDeliveredCallback(MakeCallback(&JigsawDeviceApp::RxDelivered, this));
+	m_d2hQp = rdma->m_rdma->CreatePersistentQp(m_pg, m_localIp, m_peerIp,
+			JigsawStreamSport(m_appRunSeq), JIGSAW_DPORT_STREAM_D2H, m_win, m_baseRtt);
 	m_running = true;
 }
 
@@ -342,26 +324,52 @@ void JigsawDeviceApp::StopApplication(void)
 
 void JigsawDeviceApp::RxDelivered(uint32_t sip, uint16_t sport, uint16_t dport, uint16_t pg, uint64_t delivered)
 {
-	if (!m_running)
+	if (!m_running || m_finished)
 		return;
-	if (dport == JIGSAW_DPORT_CTRL) {
-		if (delivered >= JigsawCtrlBytes(CurrentEvent()->kind) && !m_busy)
+	if (dport != JIGSAW_DPORT_STREAM_H2D || sport != JigsawStreamSport(m_appRunSeq))
+		return;
+	if (delivered <= m_h2dFrontier)
+		return;
+	m_h2dFrontier = delivered;
+	Process();
+}
+
+// Interpret the h2d stream against the script position. Re-evaluates all
+// state each iteration: answering "done" advances the event and shifts the
+// framing, so nothing computed before the answer may be reused after it.
+void JigsawDeviceApp::Process()
+{
+	while (!m_finished) {
+		const JigsawTraceEvent *ev = CurrentEvent();
+		uint64_t triggerAt = m_eventBase + ev->h2d + JigsawCtrlBytes(ev->kind);
+
+		if (!m_triggered) {
+			if (m_h2dFrontier < triggerAt)
+				return;
 			Trigger();
-	} else if (dport == JIGSAW_DPORT_POLL) {
-		m_pendingPolls++;
-		if (m_mmioProcNs > 0)
+		}
+
+		// next unanswered 64 B poll unit beyond the trigger point, if fully
+		// delivered (host polling is serialized: at most one at a time)
+		if (m_answerScheduled ||
+		    m_h2dFrontier < triggerAt + (uint64_t)(m_pollUnits + 1) * JIGSAW_MMIO_BYTES)
+			return;
+		m_pollUnits++;
+		if (m_mmioProcNs > 0) {
+			m_answerScheduled = true;
 			Simulator::Schedule(NanoSeconds(m_mmioProcNs), &JigsawDeviceApp::AnswerPoll, this);
-		else
-			AnswerPoll();
+			return;
+		}
+		if (!DoAnswer())
+			return; // answered "pending": wait for the next unit
+		// answered "done": event advanced — re-parse what already arrived
 	}
-	// H2D payload deliveries need no action: the trigger is ordered after
-	// the payload by construction on the host side.
 }
 
 void JigsawDeviceApp::Trigger()
 {
 	const JigsawTraceEvent *ev = CurrentEvent();
-	m_busy = true;
+	m_triggered = true;
 	m_done = false;
 
 	// Endpoint-local costs, spent as one scheduled delay: staging copy in,
@@ -384,32 +392,68 @@ void JigsawDeviceApp::LocalDone()
 {
 	const JigsawTraceEvent *ev = CurrentEvent();
 	if (ev->d2h > 0) {
-		// Push the result; "done" only becomes visible after the payload is
-		// fully acknowledged, so a done response can never overtake it.
-		uint16_t sport = JIGSAW_SPORT_PAYLOAD_BASE + (m_payloadSeq++ % JIGSAW_SPORT_PAYLOAD_RANGE);
-		SendFlow(ev->d2h, sport, JIGSAW_DPORT_PAYLOAD,
-				MakeBoundCallback(&JigsawDeviceApp::PayloadSentThunk, this));
-	} else {
-		PayloadSent();
+		// append the result to the device->host stream; the host joins on
+		// the stream frontier before acting on "done"
+		GetNode()->GetObject<RdmaDriver>()->m_rdma->PostBytes(m_d2hQp, ev->d2h);
 	}
-}
-
-void JigsawDeviceApp::PayloadSent()
-{
 	m_done = true;
-	m_busy = false;
-	AdvanceEvent();
 }
 
 void JigsawDeviceApp::AnswerPoll()
 {
-	if (m_pendingPolls == 0)
+	m_answerScheduled = false;
+	if (m_finished)
 		return;
-	m_pendingPolls--;
+	if (DoAnswer())
+		Process(); // event advanced — re-parse what already arrived
+}
+
+// Answers the current poll unit; returns true iff it answered "done" (and
+// therefore advanced to the next event).
+bool JigsawDeviceApp::DoAnswer()
+{
+	bool done = m_done;
 	uint16_t sport = JIGSAW_SPORT_RESP_BASE + (m_respSeq++ % JIGSAW_SPORT_RESP_RANGE);
-	SendFlow(JIGSAW_MMIO_BYTES, sport,
-			m_done ? JIGSAW_DPORT_RESP_DONE : JIGSAW_DPORT_RESP_PEND,
-			MakeCallback(&JigsawDeviceApp::NopThunk));
+	GetNode()->GetObject<RdmaDriver>()->AddQueuePair(
+			JIGSAW_MMIO_BYTES, m_pg, m_localIp, m_peerIp, sport,
+			done ? JIGSAW_DPORT_RESP_DONE : JIGSAW_DPORT_RESP_PEND,
+			m_win, m_baseRtt, MakeCallback(&JigsawDeviceApp::NopThunk));
+	if (done)
+		AdvanceEvent();
+	return done;
+}
+
+void JigsawDeviceApp::AdvanceEvent()
+{
+	// polling is serialized, so the done-answered poll is the last 64 B unit
+	// of this event; the next stream bytes belong to the next event
+	const JigsawTraceEvent *ev = CurrentEvent();
+	m_eventBase += ev->h2d + JigsawCtrlBytes(ev->kind)
+	             + (uint64_t)m_pollUnits * JIGSAW_MMIO_BYTES;
+	m_pollUnits = 0;
+	m_triggered = false;
+	m_done = false;
+
+	m_evIdx++;
+	if (m_evIdx >= m_apps[m_appIdx].events.size()) {
+		m_evIdx = 0;
+		m_appIdx++;
+		if (m_appIdx >= m_apps.size()) {
+			m_appIdx = 0;
+			m_run++;
+			if (m_run >= m_runs) {
+				m_finished = true;
+				return;
+			}
+		}
+		// stream rotation, mirroring the host
+		m_appRunSeq++;
+		m_h2dFrontier = 0;
+		m_eventBase = 0;
+		m_d2hQp = GetNode()->GetObject<RdmaDriver>()->m_rdma->CreatePersistentQp(
+				m_pg, m_localIp, m_peerIp,
+				JigsawStreamSport(m_appRunSeq), JIGSAW_DPORT_STREAM_D2H, m_win, m_baseRtt);
+	}
 }
 
 } // namespace ns3

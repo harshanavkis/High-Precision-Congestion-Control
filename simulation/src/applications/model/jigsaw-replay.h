@@ -3,28 +3,39 @@
  *
  * Replays JigSaw's dependent device-interaction traffic inside the
  * simulator: per trace event, the host posts the MMIO setup writes and the
- * trigger (modeled as one in-order flow, matching the real system's single
- * QP), pushes/receives the DMA payload, and then issues blocking 64 B
+ * trigger, pushes/receives the DMA payload, and then issues blocking 64 B
  * status-poll round trips until the device reports completion. The device
  * side mirrors the software replayer: it acts on the trigger, spends the
  * endpoint-local costs (staging copies, DMA, compute) as scheduled delays,
  * pushes D2H payloads, and answers polls.
  *
+ * RC QP model. The real system uses ONE long-lived RC QP; RC ordering is
+ * per direction, i.e., two independent ordered channels. The simulation
+ * mirrors this with two persistent byte-stream QPs:
+ *
+ *   host -> device stream:  [h2d payload][setup+trigger][poll][poll]... per
+ *       event, appended back-to-back with no artificial waits — exactly the
+ *       real send-queue order (a poll queues behind an in-flight payload
+ *       and shares its congestion-control state, and can never overtake
+ *       the trigger or the status-clear write).
+ *   device -> host stream:  D2H payloads.
+ *
+ * Persistent QPs keep DCQCN/CC state across events, like the real
+ * connection. One thing cannot ride the streams: the VALUE of a poll
+ * response (done/pending), because simulated packets carry no data. Each
+ * response is a separate 64 B one-shot QP whose dport encodes done vs
+ * pending; the host additionally joins on the D2H stream frontier before
+ * finishing an event, so "done" is never acted upon before the payload has
+ * arrived (the semantics the real same-QP placement ordering provides).
+ * Residual approximation: response packets do not queue behind in-flight
+ * D2H payload bytes (64 B vs. megabytes; identical across configurations).
+ *
  * All endpoint-local costs are attributes DEFAULTING TO 0 — they are filled
  * in from testbed measurements. With all costs 0, the simulation isolates
  * pure network behavior.
  *
- * Modeling choices (kept conservative, identical across compared configs):
- *  - The real system's same-QP ordering guarantees are reproduced either by
- *    putting ordered messages in one flow (setup writes + trigger) or by
- *    posting a dependent flow only after the predecessor's sender
- *    completion (payload -> trigger -> first poll, D2H payload -> done
- *    response). Each such dependency is observed at the ACK, i.e., one
- *    conservative extra RTT versus the real same-QP pipelining — identical
- *    across compared configurations.
- *  - Status polling is strictly serialized: one outstanding poll, next poll
- *    only after the previous response (like the guest's blocking MMIO
- *    reads).
+ * The streams rotate per (run, trace-app) so the uint32 packet sequence
+ * space is never exhausted; both sides rotate at the same script position.
  */
 
 #ifndef JIGSAW_REPLAY_H
@@ -39,6 +50,8 @@
 #include "ns3/ptr.h"
 
 namespace ns3 {
+
+class RdmaQueuePair;
 
 // Trace event kinds — same encoding as traces.hpp / the trace converter
 enum JigsawEventKind {
@@ -62,22 +75,23 @@ struct JigsawTraceApp {
 // Shared port scheme. Background-traffic flow files must keep their ports
 // below JIGSAW_PORT_FLOOR.
 static const uint16_t JIGSAW_PORT_FLOOR       = 900;
-static const uint16_t JIGSAW_DPORT_CTRL       = 999;  // host -> device, setup+trigger flow
-static const uint16_t JIGSAW_DPORT_POLL       = 998;  // host -> device, 64B status read
 static const uint16_t JIGSAW_DPORT_RESP_PEND  = 997;  // device -> host, "not done"
 static const uint16_t JIGSAW_DPORT_RESP_DONE  = 996;  // device -> host, "done"
-static const uint16_t JIGSAW_DPORT_PAYLOAD    = 995;  // either direction, bulk payload
+static const uint16_t JIGSAW_DPORT_STREAM_H2D = 993;  // persistent host -> device stream
+static const uint16_t JIGSAW_DPORT_STREAM_D2H = 992;  // persistent device -> host stream
 
-static const uint16_t JIGSAW_SPORT_CTRL_BASE    = 30000;
-static const uint16_t JIGSAW_SPORT_CTRL_RANGE   = 20000;
-static const uint16_t JIGSAW_SPORT_POLL_BASE    = 50000;
-static const uint16_t JIGSAW_SPORT_POLL_RANGE   = 10000;
 static const uint16_t JIGSAW_SPORT_RESP_BASE    = 10000;
 static const uint16_t JIGSAW_SPORT_RESP_RANGE   = 10000;
-static const uint16_t JIGSAW_SPORT_PAYLOAD_BASE = 60000;
-static const uint16_t JIGSAW_SPORT_PAYLOAD_RANGE= 5000;
+static const uint16_t JIGSAW_SPORT_STREAM_BASE  = 61000;
+static const uint16_t JIGSAW_SPORT_STREAM_RANGE = 3000;
 
 static const uint32_t JIGSAW_MMIO_BYTES = 64;
+
+// sport of the persistent streams for the (run, app) with this sequence
+// number — both sides derive it from the same script position
+inline uint16_t JigsawStreamSport(uint32_t appRunSeq) {
+	return JIGSAW_SPORT_STREAM_BASE + (appRunSeq % JIGSAW_SPORT_STREAM_RANGE);
+}
 
 // Number of 64 B MMIO messages in the setup+trigger group, per event kind
 // (mirrors jigsaw_host_controller/sw_no_vm: SRC,DST,LEN,STATUS,CMD for bulk;
@@ -100,20 +114,15 @@ private:
 
 	// event pipeline
 	void StartEvent();
-	void PostPayload();
-	void PayloadSent();
-	void PostCtrl();
-	void CtrlSent();
+	void PostEventBytes();  // payload (if any) + ctrl + first poll, in stream order
 	void PostPoll();
 	void RxDelivered(uint32_t sip, uint16_t sport, uint16_t dport, uint16_t pg, uint64_t delivered);
+	void TryFinish();
 	void FinishEvent();
 	void NextEvent();
+	void RotateStream();
 
-	static void PayloadSentThunk(JigsawHostApp *app);
-	static void CtrlSentThunk(JigsawHostApp *app);
 	static void NopThunk();
-
-	void SendFlow(uint64_t size, uint16_t sport, uint16_t dport, Callback<void> done);
 
 	// configuration
 	Ipv4Address m_localIp, m_peerIp;
@@ -129,14 +138,19 @@ private:
 	std::vector<JigsawTraceApp> m_apps;
 	uint32_t m_run, m_appIdx, m_evIdx;
 
+	// persistent host->device stream
+	Ptr<RdmaQueuePair> m_h2dQp;
+	uint32_t m_appRunSeq;
+
+	// device->host stream tracking (join before finishing a D2H event)
+	uint64_t m_d2hFrontier; // in-order bytes delivered on the current stream
+	uint64_t m_d2hConsumed; // payload bytes belonging to already-finished events
+
 	// per-event state
 	uint64_t m_eventStartNs;
 	uint32_t m_eventPolls;
-	bool m_eventDone;
-
-	// message counters
-	uint32_t m_ctrlSeq, m_pollSeq, m_payloadSeq;
-	uint32_t m_respSeen; // responses delivered so far (for dedup)
+	bool m_doneSeen;
+	bool m_finishing;
 
 	FILE *m_out;
 	bool m_running;
@@ -153,17 +167,16 @@ private:
 	virtual void StopApplication(void);
 
 	void RxDelivered(uint32_t sip, uint16_t sport, uint16_t dport, uint16_t pg, uint64_t delivered);
-	void Trigger();       // setup+trigger flow fully delivered
-	void LocalDone();     // endpoint-local costs spent
-	void PayloadSent();   // D2H payload fully acknowledged
+	void Process();       // interpret the h2d stream against the script position
+	void Trigger();       // setup+trigger group fully delivered
+	void LocalDone();     // endpoint-local costs spent; D2H payload appended
 	void AnswerPoll();
+	bool DoAnswer();      // answer current poll unit; true iff answered done
+	void AdvanceEvent();  // after the done answer: next script position
 
-	static void PayloadSentThunk(JigsawDeviceApp *app);
 	static void NopThunk();
 
-	void SendFlow(uint64_t size, uint16_t sport, uint16_t dport, Callback<void> done);
 	const JigsawTraceEvent *CurrentEvent() const;
-	void AdvanceEvent();
 
 	// configuration
 	Ipv4Address m_localIp, m_peerIp;
@@ -181,13 +194,23 @@ private:
 	// trace state (device processes events strictly in order)
 	std::vector<JigsawTraceApp> m_apps;
 	uint32_t m_run, m_appIdx, m_evIdx;
+	bool m_finished;
+
+	// persistent device->host stream
+	Ptr<RdmaQueuePair> m_d2hQp;
+	uint32_t m_appRunSeq;
+
+	// host->device stream parsing
+	uint64_t m_h2dFrontier;  // in-order bytes delivered on the current stream
+	uint64_t m_eventBase;    // stream offset where the current event starts
+	uint32_t m_pollUnits;    // 64 B poll units seen for the current event
 
 	// per-event state
-	bool m_done;       // status register: current event complete
-	bool m_busy;       // between trigger and done
-	uint32_t m_pendingPolls; // polls that arrived and await an answer (0 or 1)
+	bool m_triggered;
+	bool m_done;             // status register: current event complete
+	bool m_answerScheduled;  // an MmioProcNs-delayed answer is in flight
 
-	uint32_t m_respSeq, m_payloadSeq;
+	uint32_t m_respSeq;
 	bool m_running;
 };
 

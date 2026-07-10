@@ -18,6 +18,7 @@ public:
 	Ipv4Address sip, dip;
 	uint16_t sport, dport;
 	uint64_t m_size;
+	uint64_t m_posted; // bytes made available to send; == m_size for one-shot QPs, grows via app appends for persistent QPs (jigsaw)
 	uint64_t snd_nxt, snd_una; // next seq to send, the highest unacked seq
 	uint16_t m_pg;
 	uint16_t m_ipid;
