@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # JigSaw congestion experiments — fat-tree load sweep + incast (PFC pressure).
 #
-# Run inside nix-shell (needs python2 for waf/traffic_gen):
+# Run inside nix-shell (needs python2 for waf/generators):
 #   nix-shell --run "experiments/run_experiments.sh [loads...]"
+#   SEEDS="1 2 3" nix-shell --run "experiments/run_experiments.sh 30 50 70 90"
 #
 # Scenarios (JigSaw host = node 0, device = node 15, cross-pod 3-tier path;
-# background traffic never touches the JigSaw nodes):
-#   load0                 uncongested fat-tree baseline
-#   load30/50/70/90       WebSearch CDF background at that % of link capacity
-#   incast                8-to-1 periodic incast into the device's ToR
+# the JigSaw nodes carry ONLY JigSaw traffic — background is generated among
+# hosts 1-14 exclusively):
+#   load0                   uncongested fat-tree baseline
+#   load<L>_s<SEED>         WebSearch CDF background, seeded (reproducible)
+#   incast                  12-to-1 periodic incast into the device's ToR
 #
 # Outputs per scenario: mix/jigsaw/exp_<scenario>_events.txt (+ fct/pfc logs).
 # Analyze with: python3 experiments/analyze.py
@@ -17,28 +19,16 @@ cd "$(dirname "$0")/.."
 SIM=simulation
 MIX=$SIM/mix/jigsaw
 LOADS="${@:-30 50 70 90}"
+SEEDS="${SEEDS:-1 2 3}"
+BG_HOSTS="1,2,3,4,5,6,7,8,9,10,11,12,13,14"
 
 # --- topology (generated, idempotent) ---
 python2 experiments/gen_fattree.py > $MIX/topo_fat_k4.txt
 
-# --- background flow files ---
-gen_bg () { # $1 = load percent
-	python2 traffic_gen/traffic_gen.py -c traffic_gen/WebSearch_distribution.txt \
-		-n 16 -b 100G -l 0.$1 -t 0.2 -o $MIX/bg_load$1_raw.txt
-	# exclude flows touching the JigSaw nodes (0 and 15)
-	python2 - $MIX/bg_load$1_raw.txt $MIX/bg_load$1.txt <<'EOF'
-import sys
-lines = open(sys.argv[1]).read().splitlines()
-kept = [l for l in lines[1:] if l.split()[0] not in ("0","15") and l.split()[1] not in ("0","15")]
-open(sys.argv[2], "w").write("%d\n%s\n" % (len(kept), "\n".join(kept)))
-print("%s: kept %d/%d flows" % (sys.argv[2], len(kept), len(lines)-1))
-EOF
-	rm -f $MIX/bg_load$1_raw.txt
-}
-
 # 12 senders x 4 MiB = 48 MiB aggregate per burst > the 32 MB shared switch
 # buffer, so PFC pause propagation genuinely engages (8 x 1 MiB stays under
-# the dynamic thresholds and only exercises ECN/DCQCN)
+# the dynamic thresholds and only exercises ECN/DCQCN). Deterministic — no
+# seed needed.
 python2 experiments/gen_incast.py -m 12 -s 4194304 -p 0.004 -t 2.0 -d 0.4 \
 	--target 14 -o $MIX/bg_incast.txt
 
@@ -70,9 +60,14 @@ write_config load0 mix/jigsaw/flow_none.txt
 run_one load0
 
 for L in $LOADS; do
-	gen_bg $L
-	write_config load$L mix/jigsaw/bg_load$L.txt
-	run_one load$L
+	for S in $SEEDS; do
+		python2 experiments/gen_background.py \
+			-c traffic_gen/WebSearch_distribution.txt \
+			--hosts $BG_HOSTS -l 0.$L -b 100G -t 0.2 --seed $S \
+			-o $MIX/bg_load${L}_s${S}.txt
+		write_config load${L}_s${S} mix/jigsaw/bg_load${L}_s${S}.txt
+		run_one load${L}_s${S}
+	done
 done
 
 write_config incast mix/jigsaw/bg_incast.txt

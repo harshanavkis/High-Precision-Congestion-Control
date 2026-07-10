@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Analyze JigSaw congestion-experiment outputs.
 
-Joins each scenario's per-event durations against the uncongested fat-tree
-baseline (exp_load0) by (app, run, event) and reports per-event slowdowns:
-overall median/p95/p99 per scenario, plus per-app medians for the loaded
-scenarios. Also counts PFC pause events from the pfc logs as evidence that
-congestion actually engaged the lossless machinery.
+Discovers exp_<scenario>_events.txt files, groups seeded scenarios into
+families (load30_s1/s2/s3 -> load30), joins each run's per-event durations
+against the uncongested baseline (exp_load0) by (app, run, event), and
+reports per-family slowdown statistics: pooled median/p95/p99 over all
+seeds, the across-seed spread of the medians/p99s, and PFC pause counts
+(evidence the lossless machinery engaged). Also per-app pooled medians.
 
 Usage: python3 experiments/analyze.py [--dir simulation/mix/jigsaw]
-       [--scenarios load0,load30,load50,load70,load90,incast]
 """
 import argparse
+import glob
 import os
+import re
 import statistics
 import sys
 
@@ -48,53 +50,74 @@ def pct(sorted_vals, q):
     return sorted_vals[i]
 
 
+def family_of(scenario):
+    m = re.match(r"^(.*)_s\d+$", scenario)
+    return m.group(1) if m else scenario
+
+
+def family_sort_key(fam):
+    m = re.match(r"^load(\d+)$", fam)
+    return (0, int(m.group(1))) if m else (1, fam)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="simulation/mix/jigsaw")
-    ap.add_argument("--scenarios",
-                    default="load0,load30,load50,load70,load90,incast")
     args = ap.parse_args()
 
-    scenarios = args.scenarios.split(",")
+    paths = sorted(glob.glob(os.path.join(args.dir, "exp_*_events.txt")))
+    scenarios = [re.match(r"^exp_(.*)_events\.txt$", os.path.basename(p)).group(1)
+                 for p in paths]
     if "load0" not in scenarios:
-        sys.exit("need the load0 baseline in --scenarios")
+        sys.exit("need the load0 baseline (exp_load0_events.txt)")
 
     base = read_events(os.path.join(args.dir, "exp_load0_events.txt"))
     print("baseline: %d events, total %.3f ms" %
           (len(base), sum(base.values()) / 1e6))
 
-    print("\nscenario, events, median_slowdown, p95, p99, total_time_ms, pfc_pauses")
-    per_app = {}
+    families = {}
     for sc in scenarios:
-        path = os.path.join(args.dir, "exp_%s_events.txt" % sc)
-        if not os.path.exists(path):
-            print("%s, MISSING" % sc)
-            continue
-        ev = read_events(path)
-        slow = []
-        for k, d in ev.items():
-            if k in base and base[k] > 0:
-                slow.append(d / base[k])
-                per_app.setdefault(sc, {}).setdefault(k[0], []).append(d / base[k])
-        slow.sort()
-        pauses = pfc_pauses(os.path.join(args.dir, "exp_%s_pfc.txt" % sc))
-        print("%s, %d, %.3f, %.3f, %.3f, %.3f, %s" %
-              (sc, len(ev),
-               statistics.median(slow) if slow else float("nan"),
-               pct(slow, 0.95), pct(slow, 0.99),
-               sum(ev.values()) / 1e6,
-               pauses if pauses is not None else "-"))
+        families.setdefault(family_of(sc), []).append(sc)
 
-    print("\nper-app median slowdown:")
-    apps = sorted({a for sc in per_app for a in per_app[sc]})
-    header = ["app"] + [sc for sc in scenarios if sc in per_app]
-    print(", ".join(header))
+    print("\nfamily, seeds, pooled_median, pooled_p95, pooled_p99, "
+          "median_range, p99_range, pfc_pauses")
+    per_app = {}
+    for fam in sorted(families, key=family_sort_key):
+        pooled = []
+        medians, p99s = [], []
+        pauses_total = 0
+        pauses_seen = False
+        for sc in families[fam]:
+            ev = read_events(os.path.join(args.dir, "exp_%s_events.txt" % sc))
+            slow = sorted(ev[k] / base[k] for k in ev if k in base and base[k] > 0)
+            if not slow:
+                continue
+            pooled += slow
+            medians.append(statistics.median(slow))
+            p99s.append(pct(slow, 0.99))
+            for k in ev:
+                if k in base and base[k] > 0:
+                    per_app.setdefault(fam, {}).setdefault(k[0], []).append(
+                        ev[k] / base[k])
+            p = pfc_pauses(os.path.join(args.dir, "exp_%s_pfc.txt" % sc))
+            if p is not None:
+                pauses_total += p
+                pauses_seen = True
+        pooled.sort()
+        print("%s, %d, %.3f, %.3f, %.3f, [%.3f-%.3f], [%.3f-%.3f], %s" %
+              (fam, len(families[fam]),
+               statistics.median(pooled), pct(pooled, 0.95), pct(pooled, 0.99),
+               min(medians), max(medians), min(p99s), max(p99s),
+               pauses_total if pauses_seen else "-"))
+
+    print("\nper-app pooled median slowdown:")
+    fams = sorted(per_app, key=family_sort_key)
+    apps = sorted({a for f in per_app.values() for a in f})
+    print(", ".join(["app"] + fams))
     for a in apps:
         row = [a]
-        for sc in scenarios:
-            if sc not in per_app:
-                continue
-            vals = per_app[sc].get(a, [])
+        for f in fams:
+            vals = per_app[f].get(a, [])
             row.append("%.3f" % statistics.median(vals) if vals else "-")
         print(", ".join(row))
 

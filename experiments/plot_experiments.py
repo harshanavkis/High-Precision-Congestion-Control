@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Plot the JigSaw congestion-experiment figure (two panels).
 
-(a) per-event slowdown (median/p95/p99) vs. background load
-(b) CDF of per-event slowdowns for selected scenarios, incl. incast
+(a) per-event slowdown (median/p95/p99) vs. background load — statistics
+    are computed per seed and drawn as the across-seed mean with min-max
+    error bars;
+(b) CDF of per-event slowdowns (pooled over seeds) for selected scenario
+    families, incl. the PFC incast.
 
 Style follows jigsaw-overall/plot_benchmarks.py (fonts, line/marker
 conventions, dual png+pdf output).
@@ -12,7 +15,9 @@ Usage: python3 experiments/plot_experiments.py [--dir simulation/mix/jigsaw]
        [--out experiments/fig_congestion]
 """
 import argparse
+import glob
 import os
+import re
 import statistics
 import sys
 
@@ -22,7 +27,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyze import read_events, pct
+from analyze import read_events, pct, family_of
 
 # ===== FONT AND STYLE SETTINGS (as in jigsaw-overall/plot_benchmarks.py) =====
 FONT_SIZE = 10
@@ -38,8 +43,30 @@ plt.rcParams['mathtext.fontset'] = 'cm'
 plt.rcParams['font.size'] = FONT_SIZE
 
 
+def family_members(directory, family):
+    """scenario names belonging to a family (seeded or not)"""
+    out = []
+    for p in glob.glob(os.path.join(directory, "exp_*_events.txt")):
+        sc = re.match(r"^exp_(.*)_events\.txt$",
+                      os.path.basename(p)).group(1)
+        if family_of(sc) == family:
+            out.append(sc)
+    return sorted(out)
+
+
 def slowdowns(base, ev):
     return sorted(ev[k] / base[k] for k in ev if k in base and base[k] > 0)
+
+
+def per_seed_slowdowns(directory, base, family):
+    """[sorted slowdown list per seed/member]"""
+    out = []
+    for sc in family_members(directory, family):
+        ev = read_events(os.path.join(directory, "exp_%s_events.txt" % sc))
+        out.append(slowdowns(base, ev))
+    if not out:
+        sys.exit("no scenarios found for family %s" % family)
+    return out
 
 
 def style_axis(ax, fs):
@@ -47,17 +74,26 @@ def style_axis(ax, fs):
     ax.grid(True, which='both', linestyle=':', linewidth=0.8, alpha=0.6)
 
 
-def plot_load_sweep(ax, base, loads, data, fs):
+def plot_load_sweep(ax, directory, base, loads, fs):
     series = [
-        ('median', lambda s: statistics.median(s), 'tab:blue', 'o', '-'),
-        ('p95',    lambda s: pct(s, 0.95),         'tab:orange', 's', '-'),
-        ('p99',    lambda s: pct(s, 0.99),         'tab:red', '^', '-'),
+        ('median', lambda s: statistics.median(s), 'tab:blue', 'o'),
+        ('p95',    lambda s: pct(s, 0.95),         'tab:orange', 's'),
+        ('p99',    lambda s: pct(s, 0.99),         'tab:red', '^'),
     ]
-    for name, f, color, marker, ls in series:
-        ys = [f(slowdowns(base, data['load%d' % l])) for l in loads]
-        ax.plot(range(len(loads)), ys, label=name,
-                color=color, linestyle=ls, marker=marker, markersize=12,
-                linewidth=2, markeredgecolor='k', alpha=0.9)
+    per_load = {l: per_seed_slowdowns(directory, base, 'load%d' % l)
+                for l in loads}
+    for name, f, color, marker in series:
+        means, lo, hi = [], [], []
+        for l in loads:
+            vals = [f(s) for s in per_load[l]]
+            m = statistics.mean(vals)
+            means.append(m)
+            lo.append(m - min(vals))
+            hi.append(max(vals) - m)
+        ax.errorbar(range(len(loads)), means, yerr=[lo, hi], label=name,
+                    color=color, linestyle='-', marker=marker, markersize=12,
+                    linewidth=2, markeredgecolor='k', alpha=0.9,
+                    capsize=5, capthick=2)
     ax.set_xticks(range(len(loads)))
     ax.set_xticklabels(['%d%%' % l for l in loads])
     ax.set_xlabel('Background load', fontsize=fs['label'])
@@ -67,16 +103,17 @@ def plot_load_sweep(ax, base, loads, data, fs):
     ax.legend(loc='upper left', frameon=True, fontsize=fs['legend'])
 
 
-def plot_cdf(ax, base, scenarios, data, fs):
+def plot_cdf(ax, directory, base, families, fs):
     colors = {'load30': 'tab:blue', 'load50': 'tab:cyan',
               'load70': 'tab:orange', 'load90': 'tab:purple',
               'incast': 'tab:red'}
     labels = {'incast': 'incast (PFC)'}
-    for sc in scenarios:
-        s = slowdowns(base, data[sc])
-        y = np.arange(1, len(s) + 1) / len(s)
-        ax.plot(s, y, label=labels.get(sc, sc.replace('load', 'load ') + '%'),
-                color=colors.get(sc, 'gray'), linewidth=2, alpha=0.9)
+    for fam in families:
+        pooled = sorted(sum(per_seed_slowdowns(directory, base, fam), []))
+        y = np.arange(1, len(pooled) + 1) / len(pooled)
+        ax.plot(pooled, y,
+                label=labels.get(fam, fam.replace('load', 'load ') + '%'),
+                color=colors.get(fam, 'gray'), linewidth=2, alpha=0.9)
     ax.set_xscale('log')
     ax.set_xlabel('Event slowdown', fontsize=fs['label'])
     ax.set_ylabel('CDF', fontsize=fs['label'])
@@ -94,18 +131,14 @@ def main():
     args = ap.parse_args()
 
     loads = [int(l) for l in args.loads.split(",")]
-    cdf_scenarios = args.cdf.split(",")
-    needed = set('load%d' % l for l in loads) | set(cdf_scenarios) | {'load0'}
-    data = {sc: read_events(os.path.join(args.dir, "exp_%s_events.txt" % sc))
-            for sc in needed}
-    base = data['load0']
+    base = read_events(os.path.join(args.dir, "exp_load0_events.txt"))
 
     fs = PERFORMANCE_FONT_SIZES
     fig, (ax_a, ax_b) = plt.subplots(
         1, 2, figsize=(2 * PANEL_FIGURE_SIZE[0], PANEL_FIGURE_SIZE[1]))
 
-    plot_load_sweep(ax_a, base, loads, data, fs)
-    plot_cdf(ax_b, base, cdf_scenarios, data, fs)
+    plot_load_sweep(ax_a, args.dir, base, loads, fs)
+    plot_cdf(ax_b, args.dir, base, args.cdf.split(","), fs)
 
     ax_a.set_title('(a) Slowdown vs. background load', fontsize=fs['annotation'])
     ax_b.set_title('(b) Slowdown distribution', fontsize=fs['annotation'])
