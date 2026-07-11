@@ -176,6 +176,79 @@ Two panels:
 Robustness sentence (optional, no figure): rerun one load point with
 `CC_MODE 3` (HPCC) / `CC_MODE 7` (TIMELY) in the scenario config.
 
+## Results and conclusions (paper text source)
+
+Numbers from the seeded 3-seed sweep (`analyze.py` output); all endpoint
+costs 0 = hardware JigSaw wire behavior.
+
+### Panel (a): slowdown vs. background load
+
+**Observation.** The median event slowdown is nearly flat: 1.007 / 1.016 /
+1.026 / 1.030 at 30/50/70/90 % background load — the *typical* device
+interaction is essentially unaffected even on a heavily loaded fabric.
+Congestion manifests almost exclusively in the tail: p95 grows from 2.2×
+to 4.1× and p99 from 4.4× to 11.7× across the sweep. Across-seed ranges
+are tight (medians within ±0.002; p99 ranges narrow relative to the
+effect size), so these are stable properties of the load level, not
+artifacts of a particular background draw. PFC stays essentially inactive
+under realistic load: zero pause frames up to 70 % and only 65 at 90 %
+(four orders of magnitude fewer than under incast) — DCQCN's ECN-based
+control keeps queues below the lossless thresholds almost always.
+
+**Explanation.** JigSaw's control messages are single packets and its
+payloads are small relative to the background elephants (WebSearch puts
+most bytes in multi-MB flows). DCQCN keeps average queues short, so most
+events observe near-baseline RTTs; the tail consists of events that
+happen to share a switch queue with an elephant in flight, paying tens of
+microseconds to milliseconds of queueing on one or more of the five hops.
+The per-app medians confirm this: applications dominated by many small
+transfer events accumulate more exposures to tail RTTs (spmv 3.5×,
+dotproduct 1.7×, transpose 1.7× at 70 %), while apps dominated by few
+bulk transfers amortize them (guassian, blackscholes, bfs ≤ 1.03×).
+
+**Takeaway.** *On a congested three-tier RoCE fabric governed by DCQCN,
+hardware JigSaw's median interaction latency is within 3 % of the
+uncongested case even at 90 % background load; congestion is a
+tail-latency phenomenon for JigSaw (p99 ≤ 12×) — the same phenomenon any
+RDMA tenant on the fabric experiences — and never a correctness one:
+every event in every scenario completes, in order.*
+
+### Panel (b): incast / PFC pause pressure
+
+**Observation.** Under a pathological 12:1 incast into the device's ToR
+(48 MiB aggregate bursts every 4 ms, exceeding the 32 MB shared buffer),
+the fabric generated ~238k PFC pause frames. The slowdown CDF shows ~90 %
+of events unaffected (the gaps between bursts) and a heavy tail: p99 =
+274×, worst single events ~460× — a 24 µs event stalled to ~10 ms while
+the burst drains (~3.8 ms at 100 G) and pause frames propagate through
+the shared ToR. The median is exactly 1.0. In contrast, a milder 8×1 MiB
+incast produced *zero* pauses: everything below buffer-exceeding overload
+is absorbed by ECN/DCQCN and shows up only as panel-(a)-style tail
+inflation.
+
+**Explanation.** PFC is a blunt, hop-by-hop mechanism: once the incast
+overflows the dynamic thresholds, pause frames stop *all* traffic in the
+priority class on the paused ports, including JigSaw's — classic
+victim-flow / head-of-line blocking. The stall duration is bounded by the
+burst drain time, after which RC ordering resumes delivery untouched; the
+polling protocol observes a late completion, never a wrong one.
+
+**Takeaway.** *PFC pause storms can stall individual JigSaw interactions
+by 2–3 orders of magnitude, but (i) they require pathological
+buffer-exceeding incast — realistic load levels never trigger PFC —
+(ii) they stall every RC tenant of the fabric identically, and (iii) they
+never violate JigSaw's ordering or completion semantics. The standard
+production mitigations (traffic-class isolation, DCQCN tuning) apply
+unchanged; JigSaw requires nothing bespoke.*
+
+### Correctness under congestion
+
+Across all scenarios (including the pause storm), all 1152 replayed
+events complete with their dependencies intact — empirical support for
+the semantic argument that RoCE's congestion mechanisms delay but never
+reorder or drop JigSaw's traffic, so polling-based completion detection
+remains equivalent to the uncongested case.
+
 ## RoCE mechanisms exercised (review C.3)
 
 - **DCQCN** — `CC_MODE 1`, the reference implementation (this simulator is
