@@ -14,3 +14,5 @@ simulation/mix/jigsaw/exp_*
 simulation/mix/jigsaw/topo_fat_k4.txt
 experiments/fig_congestion.png
 experiments/fig_congestion.pdf
+experiments/fig_congestion_apps.png
+experiments/fig_congestion_apps.pdf

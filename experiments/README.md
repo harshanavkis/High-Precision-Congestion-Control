@@ -45,10 +45,12 @@ JigSaw's traffic pattern. The software forwarder is evaluated on the real
 testbed, not in simulation; the endpoint-cost knobs exist but are unused
 here.
 
-**Workload.** The 20 Vortex OpenCL applications from the end-to-end
-evaluation (384 trace events; transfer sizes clamped and 64 B-rounded
-identically to the testbed harness), replayed 3× per scenario to sample
-different congestion phases. Events execute back-to-back per application.
+**Workload.** All 20 Vortex OpenCL applications from the end-to-end
+evaluation (bfs … vecadd; 384 trace events; transfer sizes clamped and
+64 B-rounded identically to the testbed harness), converted from the
+testbed's `traces.hpp`. Applications replay sequentially, events
+back-to-back within an application, and the whole set is replayed 3× per
+scenario to sample different congestion phases.
 
 **Topology and placement.** k=4 fat-tree: 16 hosts, 20 switches, 1:1
 oversubscription. The JigSaw host (node 0) and device (node 15) sit in
@@ -59,9 +61,16 @@ different pods, so every JigSaw byte crosses the full three tiers
 arrivals at 30/50/70/90 % of link capacity, all-to-all among the 14
 non-JigSaw hosts; the JigSaw nodes carry only JigSaw traffic, so
 degradation comes from shared fabric queues, not endpoint NIC contention.
+Background hosts are *not* synchronized: each host's first arrival is an
+independent exponential draw after t = 2.0 s and its process is Poisson
+(memoryless) thereafter, so arrival phases are randomized per host and
+the aggregate reaches steady state within a few inter-arrival times.
 Backgrounds are generated with fixed seeds (3 seeds per load level;
 same-seed flow files are byte-identical) and start 10 ms before the
-replay for warm-up. The incast scenario is deterministic: 12 senders
+replay — several times the largest flow's drain time (~2.4 ms at 100 G)
+— so the replay observes steady-state congestion only. The incast scenario is deterministic and deliberately synchronized —
+all 12 senders fire at the same instant (that synchronization is what
+defines incast and overflows the buffer): 12 senders
 burst 4 MiB each every 4 ms into the host sharing the device's ToR;
 the 48 MiB aggregate burst exceeds the 32 MB shared buffer, engaging PFC
 pause propagation (a smaller 8×1 MiB incast stays below the dynamic
@@ -206,12 +215,29 @@ transfer events accumulate more exposures to tail RTTs (spmv 3.5×,
 dotproduct 1.7×, transpose 1.7× at 70 %), while apps dominated by few
 bulk transfers amortize them (guassian, blackscholes, bfs ≤ 1.03×).
 
+**Per-application view (fig_congestion_apps, recommended for the paper).**
+Event-level pooled percentiles weight applications by their event count —
+guassian alone contributes 68 % of the samples — so we also report each
+application's *total communication time* slowdown, weighting every app
+equally: geomean 1.65× / 1.85× / 2.0× / 2.5× at 30/50/70/90 % load,
+ranging from ~1.1× (bulk-transfer apps) to 11× (spmv, many small
+transfers). The two views are consistent: an application's total is the
+*sum* of its events, and sums are dominated by exactly the tail events
+that percentiles marginalize. Important framing: with endpoint costs at
+0, these totals are the **device-interaction (communication) component
+only** — end-to-end application slowdown is this number diluted by the
+application's compute time, so for compute-bound workloads (the paper's
+population) the end-to-end impact is far smaller. The simulation bounds
+the communication-component inflation; the compute-boundedness argument
+bounds its end-to-end effect.
+
 **Takeaway.** *On a congested three-tier RoCE fabric governed by DCQCN,
 hardware JigSaw's median interaction latency is within 3 % of the
-uncongested case even at 90 % background load; congestion is a
-tail-latency phenomenon for JigSaw (p99 ≤ 12×) — the same phenomenon any
-RDMA tenant on the fabric experiences — and never a correctness one:
-every event in every scenario completes, in order.*
+uncongested case even at 90 % background load, and the communication
+component of a whole application inflates by 1.6–2.5× (geomean) as its
+tail events absorb the queueing (p99 ≤ 12×) — the same tail inflation
+any RDMA tenant on the fabric experiences — and never a correctness
+issue: every event in every scenario completes, in order.*
 
 ### Panel (b): incast / PFC pause pressure
 

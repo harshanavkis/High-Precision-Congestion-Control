@@ -74,6 +74,56 @@ def style_axis(ax, fs):
     ax.grid(True, which='both', linestyle=':', linewidth=0.8, alpha=0.6)
 
 
+def app_total_slowdowns(directory, base, family):
+    """{app: mean-across-seeds slowdown of the app's TOTAL replay time}.
+
+    Total time weights every application equally (the event-level pooled
+    percentiles are dominated by whichever app has the most events)."""
+    base_tot = {}
+    for k, d in base.items():
+        base_tot[k[0]] = base_tot.get(k[0], 0) + d
+    per_app = {}
+    for sc in family_members(directory, family):
+        ev = read_events(os.path.join(directory, "exp_%s_events.txt" % sc))
+        tot = {}
+        for k, d in ev.items():
+            tot[k[0]] = tot.get(k[0], 0) + d
+        for a in tot:
+            per_app.setdefault(a, []).append(tot[a] / base_tot[a])
+    return {a: statistics.mean(v) for a, v in per_app.items()}
+
+
+def plot_app_sweep(ax, directory, base, loads, fs):
+    """Per-application total-communication-time slowdown vs. load:
+    geomean across the 20 apps, min-max band, worst app dashed."""
+    per_load = {l: app_total_slowdowns(directory, base, 'load%d' % l)
+                for l in loads}
+    apps = sorted(per_load[loads[-1]])
+    geo, lo, hi = [], [], []
+    for l in loads:
+        vals = np.array([per_load[l][a] for a in apps])
+        geo.append(float(np.exp(np.mean(np.log(vals)))))
+        lo.append(float(vals.min()))
+        hi.append(float(vals.max()))
+    x = range(len(loads))
+    ax.fill_between(x, lo, hi, color='tab:blue', alpha=0.15,
+                    label='min–max across apps')
+    ax.plot(x, geo, label='geomean across apps',
+            color='tab:blue', linestyle='-', marker='o', markersize=12,
+            linewidth=2, markeredgecolor='k', alpha=0.9)
+    worst = max(per_load[loads[-1]], key=per_load[loads[-1]].get)
+    ax.plot(x, [per_load[l][worst] for l in loads], label=worst,
+            color='tab:red', linestyle='--', marker='^', markersize=12,
+            linewidth=2, markeredgecolor='k', alpha=0.9)
+    ax.set_xticks(list(x))
+    ax.set_xticklabels(['%d%%' % l for l in loads])
+    ax.set_xlabel('Background load', fontsize=fs['label'])
+    ax.set_ylabel('Comm. time slowdown', fontsize=fs['label'])
+    ax.set_yscale('log')
+    style_axis(ax, fs)
+    ax.legend(loc='upper left', frameon=True, fontsize=fs['legend'])
+
+
 def plot_load_sweep(ax, directory, base, loads, fs):
     series = [
         ('median', lambda s: statistics.median(s), 'tab:blue', 'o'),
@@ -134,19 +184,33 @@ def main():
     base = read_events(os.path.join(args.dir, "exp_load0_events.txt"))
 
     fs = PERFORMANCE_FONT_SIZES
+
+    # event-level percentiles variant
     fig, (ax_a, ax_b) = plt.subplots(
         1, 2, figsize=(2 * PANEL_FIGURE_SIZE[0], PANEL_FIGURE_SIZE[1]))
-
     plot_load_sweep(ax_a, args.dir, base, loads, fs)
     plot_cdf(ax_b, args.dir, base, args.cdf.split(","), fs)
-
-    ax_a.set_title('(a) Slowdown vs. background load', fontsize=fs['annotation'])
-    ax_b.set_title('(b) Slowdown distribution', fontsize=fs['annotation'])
-
+    ax_a.set_title('(a) Event slowdown vs. background load', fontsize=fs['annotation'])
+    ax_b.set_title('(b) Event slowdown distribution', fontsize=fs['annotation'])
     plt.tight_layout()
     plt.savefig(args.out + ".png", dpi=300, bbox_inches='tight')
     plt.savefig(args.out + ".pdf", bbox_inches='tight')
     print("wrote %s.{png,pdf}" % args.out)
+    plt.close(fig)
+
+    # per-application total-communication-time variant (each app weighted
+    # equally; the pooled event percentiles are dominated by the app with
+    # the most trace events)
+    fig, (ax_a, ax_b) = plt.subplots(
+        1, 2, figsize=(2 * PANEL_FIGURE_SIZE[0], PANEL_FIGURE_SIZE[1]))
+    plot_app_sweep(ax_a, args.dir, base, [l for l in loads if l > 0], fs)
+    plot_cdf(ax_b, args.dir, base, args.cdf.split(","), fs)
+    ax_a.set_title('(a) Per-app comm. slowdown vs. load', fontsize=fs['annotation'])
+    ax_b.set_title('(b) Event slowdown distribution', fontsize=fs['annotation'])
+    plt.tight_layout()
+    plt.savefig(args.out + "_apps.png", dpi=300, bbox_inches='tight')
+    plt.savefig(args.out + "_apps.pdf", bbox_inches='tight')
+    print("wrote %s_apps.{png,pdf}" % args.out)
 
 
 if __name__ == "__main__":
