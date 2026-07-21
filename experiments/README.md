@@ -41,9 +41,15 @@ Status polling is strictly serialized, like the guest's blocking MMIO
 reads. All endpoint-local costs (staging copies, device DMA, compute) are
 set to 0, which models the **hardware JigSaw** (the controllers add no
 endpoint latency): measured slowdowns isolate what the *network* does to
-JigSaw's traffic pattern. The software forwarder is evaluated on the real
-testbed, not in simulation; the endpoint-cost knobs exist but are unused
-here.
+JigSaw's traffic pattern.
+
+**Scope: hardware JigSaw only.** The software-forwarder baseline is
+evaluated exclusively on the real testbed (its costs are CPU- and
+memcpy-bound endpoint effects that a packet-level network simulation
+would have to assume rather than measure); simulating it here would add
+modeled constants without adding evidence. The congestion study asks a
+network question, and both systems' network-facing traffic pattern is
+the same wire protocol — so the hardware-JigSaw replay covers it.
 
 Zero compute is a deliberate design choice, for two reasons. First, it
 makes every replayed event pure communication, so per-event slowdowns
