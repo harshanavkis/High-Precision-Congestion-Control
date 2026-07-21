@@ -45,6 +45,17 @@ JigSaw's traffic pattern. The software forwarder is evaluated on the real
 testbed, not in simulation; the endpoint-cost knobs exist but are unused
 here.
 
+Zero compute is a deliberate design choice, for two reasons. First, it
+makes every replayed event pure communication, so per-event slowdowns
+measure exactly what congestion does to JigSaw's wire pattern —
+undiluted by compute time. Second, back-to-back events give the maximum
+network duty cycle, so these results **upper-bound** JigSaw's congestion
+exposure for *any* accelerator speed: real compute gaps (measured on the
+testbed at 250 MHz FPGA and modeled at ASIC clocks) only thin the
+sustained load. This also keeps the simulation free of any
+accelerator-clock assumption — the accelerator-speed axis is evaluated
+on the testbed, where both endpoints are real.
+
 **Workload.** All 20 Vortex OpenCL applications from the end-to-end
 evaluation (bfs … vecadd; 384 trace events; transfer sizes clamped and
 64 B-rounded identically to the testbed harness), converted from the
