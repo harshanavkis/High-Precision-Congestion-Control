@@ -183,13 +183,16 @@ Per scenario `mix/jigsaw/exp_<scenario>_*`:
 `analyze.py` prints: per-scenario median/p95/p99 event slowdown vs.
 `load0`, total replay time, PFC pause counts, and per-app median slowdowns.
 
-## Paper figure
+## Paper figures
 
 `plot_experiments.py` (style follows jigsaw-overall/plot_benchmarks.py;
 needs numpy+matplotlib, e.g. `nix-shell -p "python3.withPackages (p: [p.numpy p.matplotlib])"`):
 
 ```
-python3 experiments/plot_experiments.py   # -> experiments/fig_congestion.{png,pdf}
+python3 experiments/plot_experiments.py
+# -> experiments/fig_congestion.{png,pdf}          (event percentiles + CDF)
+# -> experiments/fig_congestion_apps.{png,pdf}     (per-app comm. slowdown)
+# -> experiments/fig_congestion_classes.{png,pdf}  (per-event-class mechanisms)
 ```
 
 Two panels:
@@ -255,6 +258,37 @@ component of a whole application inflates by 1.6–2.5× (geomean) as its
 tail events absorb the queueing (p99 ≤ 12×) — the same tail inflation
 any RDMA tenant on the fabric experiences — and never a correctness
 issue: every event in every scenario completes, in order.*
+
+### Per-event-class view (`fig_congestion_classes`)
+
+The per-app plot shows *that* applications differ; the class view shows
+*why*. Splitting every replayed event by kind separates the two
+congestion mechanisms:
+
+| load | bulk H2D (med/p95/p99) | bulk D2H | bundle/MMIO |
+|---|---|---|---|
+| 30% | 1.08 / 4.3 / 9.4 | 1.07 / 3.0 / 7.4 | 1.01 / 1.4 / 3.1 |
+| 50% | 1.17 / 7.9 / 14.6 | 1.12 / 4.4 / 10.3 | 1.01 / 2.1 / 3.7 |
+| 70% | 1.32 / 9.3 / 19.1 | 1.20 / 4.5 / 10.6 | 1.02 / 2.4 / 4.7 |
+| 90% | 1.38 / 12.2 / 26.8 | 1.34 / 6.5 / 10.3 | 1.02 / 2.8 / 5.3 |
+| incast | 1.01 / 109 / 268 | 1.00 / 1.0 / 188 | 1.00 / 90 / 278 |
+
+Bulk transfers are many-packet flows: under load their tails inflate
+via shared-queue occupancy and DCQCN throttling (H2D p99 9.4x -> 26.8x
+across the sweep; H2D exceeds D2H because the host->device direction
+shares more path segments with the background pattern). Bundle events
+are 64 B MMIO round trips: they suffer only per-packet queueing
+latency, so their tail stays bounded (p99 3.1x -> 5.3x) and their
+median is essentially 1.0 everywhere. Incast is the exception that
+proves the mechanism: there, PFC pauses stall the wire itself, so all
+three classes share the same catastrophic tail (~90% of events are
+fine; the ~10% overlapping a pause see 100-280x).
+
+This is also why the workload replays all 20 applications rather than
+the event-richest one: an application's congestion exposure is set by
+its event mix (guassian = almost all bundles -> bounded latency tail;
+spmv/kmeans = bulk-dominated -> throttling tail), and a single app
+would sample only one mechanism.
 
 ### Panel (b): incast / PFC pause pressure
 

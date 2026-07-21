@@ -69,6 +69,36 @@ def per_seed_slowdowns(directory, base, family):
     return out
 
 
+KIND_NAMES = {0: 'bulk H2D', 1: 'bulk D2H', 2: 'bundle (MMIO)'}
+KIND_COLORS = {0: 'tab:blue', 1: 'tab:green', 2: 'tab:red'}
+KIND_MARKERS = {0: 'o', 1: 's', 2: '^'}
+
+
+def read_event_kinds(path):
+    """{(app, run, event): kind} — kind: 0=BULK_H2D 1=BULK_D2H 2=BUNDLE"""
+    out = {}
+    with open(path) as f:
+        for line in f:
+            if line.startswith("#") or not line.strip():
+                continue
+            p = line.split()
+            out[(p[0], int(p[1]), int(p[2]))] = int(p[3])
+    return out
+
+
+def per_seed_class_slowdowns(directory, base, kinds, family):
+    """[{kind: sorted slowdown list} per seed/member]"""
+    out = []
+    for sc in family_members(directory, family):
+        ev = read_events(os.path.join(directory, "exp_%s_events.txt" % sc))
+        by_kind = {}
+        for k in ev:
+            if k in base and base[k] > 0:
+                by_kind.setdefault(kinds[k], []).append(ev[k] / base[k])
+        out.append({kd: sorted(v) for kd, v in by_kind.items()})
+    return out
+
+
 def style_axis(ax, fs):
     ax.tick_params(axis='both', labelsize=fs['tick'])
     ax.grid(True, which='both', linestyle=':', linewidth=0.8, alpha=0.6)
@@ -172,6 +202,68 @@ def plot_cdf(ax, directory, base, families, fs):
     ax.legend(loc='lower right', frameon=True, fontsize=fs['legend'])
 
 
+def plot_class_sweep(ax, directory, base, kinds, loads, fs):
+    """Per-event-class slowdown vs. load: the two congestion mechanisms.
+
+    Bulk transfers (many-packet flows: ECN/DCQCN throttling + queueing)
+    vs. bundle round trips (64 B MMIO triggers: pure queueing latency).
+    Median solid, p99 dashed; across-seed mean with min-max error bars."""
+    per_load = {l: per_seed_class_slowdowns(directory, base, kinds,
+                                            'load%d' % l) for l in loads}
+    for kind in sorted(KIND_NAMES):
+        for stat, f, ls in [('median', statistics.median, '-'),
+                            ('p99', lambda v: pct(v, 0.99), '--')]:
+            means, lo, hi = [], [], []
+            for l in loads:
+                vals = [f(seed[kind]) for seed in per_load[l] if kind in seed]
+                m = statistics.mean(vals)
+                means.append(m)
+                lo.append(m - min(vals))
+                hi.append(max(vals) - m)
+            ax.errorbar(range(len(loads)), means, yerr=[lo, hi],
+                        label='%s %s' % (KIND_NAMES[kind], stat),
+                        color=KIND_COLORS[kind], linestyle=ls,
+                        marker=KIND_MARKERS[kind], markersize=10,
+                        linewidth=2, markeredgecolor='k', alpha=0.9,
+                        capsize=4, capthick=1.5)
+    ax.set_xticks(range(len(loads)))
+    ax.set_xticklabels(['%d%%' % l for l in loads])
+    ax.set_xlabel('Background load', fontsize=fs['label'])
+    ax.set_ylabel('Event slowdown', fontsize=fs['label'])
+    ax.set_yscale('log')
+    style_axis(ax, fs)
+    ax.legend(loc='upper left', frameon=True, fontsize=fs['legend'] - 2,
+              ncol=2, columnspacing=0.8)
+
+
+def plot_class_cdf(ax, directory, base, kinds, families, fs):
+    """Pooled per-class slowdown CDFs (solid: first family, dashed: second)."""
+    styles = ['-', '--']
+    for fam, ls in zip(families, styles):
+        pooled = {}
+        for seed in per_seed_class_slowdowns(directory, base, kinds, fam):
+            for kd, v in seed.items():
+                pooled.setdefault(kd, []).extend(v)
+        for kind in sorted(KIND_NAMES):
+            vals = sorted(pooled.get(kind, []))
+            if not vals:
+                continue
+            y = np.arange(1, len(vals) + 1) / len(vals)
+            label = KIND_NAMES[kind] if ls == '-' else None
+            ax.plot(vals, y, label=label, color=KIND_COLORS[kind],
+                    linestyle=ls, linewidth=2, alpha=0.9)
+    ax.set_xscale('log')
+    ax.set_xlabel('Event slowdown', fontsize=fs['label'])
+    ax.set_ylabel('CDF', fontsize=fs['label'])
+    ax.set_ylim(0, 1.02)
+    style_axis(ax, fs)
+    ax.legend(loc='lower right', frameon=True, fontsize=fs['legend'],
+              title='solid: %s, dashed: %s' % tuple(
+                  f.replace('load', 'load ') + ('%' if f.startswith('load') else '')
+                  for f in families),
+              title_fontsize=fs['legend'] - 2)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="simulation/mix/jigsaw")
@@ -211,6 +303,25 @@ def main():
     plt.savefig(args.out + "_apps.png", dpi=300, bbox_inches='tight')
     plt.savefig(args.out + "_apps.pdf", bbox_inches='tight')
     print("wrote %s_apps.{png,pdf}" % args.out)
+    plt.close(fig)
+
+    # per-event-class variant: separates the two congestion mechanisms
+    # (bulk transfers = ECN/DCQCN-throttled many-packet flows; bundles =
+    # 64 B MMIO round trips suffering pure queueing latency)
+    kinds = read_event_kinds(os.path.join(args.dir, "exp_load0_events.txt"))
+    fig, (ax_a, ax_b) = plt.subplots(
+        1, 2, figsize=(2 * PANEL_FIGURE_SIZE[0], PANEL_FIGURE_SIZE[1]))
+    plot_class_sweep(ax_a, args.dir, base, kinds,
+                     [l for l in loads if l > 0], fs)
+    plot_class_cdf(ax_b, args.dir, base, kinds, ['load90', 'incast'], fs)
+    ax_a.set_title('(a) Slowdown by event class vs. load',
+                   fontsize=fs['annotation'])
+    ax_b.set_title('(b) Event-class slowdown distribution',
+                   fontsize=fs['annotation'])
+    plt.tight_layout()
+    plt.savefig(args.out + "_classes.png", dpi=300, bbox_inches='tight')
+    plt.savefig(args.out + "_classes.pdf", bbox_inches='tight')
+    print("wrote %s_classes.{png,pdf}" % args.out)
 
 
 if __name__ == "__main__":

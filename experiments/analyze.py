@@ -18,6 +18,21 @@ import statistics
 import sys
 
 
+def read_event_kinds(path):
+    """{(app, run, event): kind} — kind: 0=BULK_H2D 1=BULK_D2H 2=BUNDLE"""
+    out = {}
+    with open(path) as f:
+        for line in f:
+            if line.startswith("#") or not line.strip():
+                continue
+            p = line.split()
+            out[(p[0], int(p[1]), int(p[2]))] = int(p[3])
+    return out
+
+
+KIND_NAMES = {0: "bulk_h2d", 1: "bulk_d2h", 2: "bundle"}
+
+
 def read_events(path):
     """{(app, run, event): duration_ns}"""
     out = {}
@@ -72,6 +87,7 @@ def main():
         sys.exit("need the load0 baseline (exp_load0_events.txt)")
 
     base = read_events(os.path.join(args.dir, "exp_load0_events.txt"))
+    kinds = read_event_kinds(os.path.join(args.dir, "exp_load0_events.txt"))
     print("baseline: %d events, total %.3f ms" %
           (len(base), sum(base.values()) / 1e6))
 
@@ -82,6 +98,7 @@ def main():
     print("\nfamily, seeds, pooled_median, pooled_p95, pooled_p99, "
           "median_range, p99_range, pfc_pauses")
     per_app = {}
+    per_class = {}
     for fam in sorted(families, key=family_sort_key):
         pooled = []
         medians, p99s = [], []
@@ -99,6 +116,8 @@ def main():
                 if k in base and base[k] > 0:
                     per_app.setdefault(fam, {}).setdefault(k[0], []).append(
                         ev[k] / base[k])
+                    per_class.setdefault(fam, {}).setdefault(
+                        KIND_NAMES[kinds[k]], []).append(ev[k] / base[k])
             p = pfc_pauses(os.path.join(args.dir, "exp_%s_pfc.txt" % sc))
             if p is not None:
                 pauses_total += p
@@ -109,6 +128,20 @@ def main():
                statistics.median(pooled), pct(pooled, 0.95), pct(pooled, 0.99),
                min(medians), max(medians), min(p99s), max(p99s),
                pauses_total if pauses_seen else "-"))
+
+    print("\nper-class pooled slowdown (median / p95 / p99) — the two"
+          " congestion mechanisms (bulk transfers: DCQCN/queueing of"
+          " many-packet flows; bundles: 64 B MMIO round-trip latency):")
+    print("family, " + ", ".join("%s(med/p95/p99)" % KIND_NAMES[k]
+                                 for k in sorted(KIND_NAMES)))
+    for fam in sorted(per_class, key=family_sort_key):
+        row = [fam]
+        for k in sorted(KIND_NAMES):
+            vals = sorted(per_class[fam].get(KIND_NAMES[k], []))
+            row.append("%.3f/%.3f/%.3f" % (statistics.median(vals),
+                                           pct(vals, 0.95), pct(vals, 0.99))
+                       if vals else "-")
+        print(", ".join(row))
 
     print("\nper-app pooled median slowdown:")
     fams = sorted(per_app, key=family_sort_key)
