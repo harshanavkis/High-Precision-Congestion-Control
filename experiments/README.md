@@ -1,15 +1,66 @@
 # JigSaw congestion experiments
 
-Fat-tree load sweep + incast (PFC pressure) for the JigSaw replay traffic.
-All endpoint-local costs are 0, so every measured slowdown is **network-
-induced** — the question the review actually asks. The uncongested fat-tree
-run (`load0`) is the baseline all scenarios are normalized against.
+Fat-tree load sweep + incast (PFC pressure) for JigSaw's device-interaction
+traffic. All endpoint-local costs are 0, so every measured slowdown is
+**network-induced** — the question the review actually asks. The
+uncongested fat-tree run (`load0` / `dct_load0`) is the baseline all
+scenarios are normalized against.
+
+**Two experiments share the harness:**
+
+1. **DCT benchmark (PRIMARY — the paper result).** Synthetic operation
+   classes; see "DCT benchmark" below.
+2. **Vortex app-trace replay (supporting only).** The 20-app zero-compute
+   replay. NOT presented as per-application results (apps without their
+   compute would be misleading); it serves as (i) the correctness-under-
+   congestion evidence on a realistic event mix — all 1152 events complete
+   with dependencies intact in every scenario — and (ii) a cross-check
+   that the DCT curves generalize to real event sequences.
 
 ```
-nix-shell --run "experiments/run_experiments.sh 30 50 70 90"   # run all (SEEDS="1 2 3" default)
+nix-shell --run "experiments/run_dct.sh 30 50 70 90"            # DCT campaign
+python3 experiments/analyze_dct.py                              # DCT tables
+python3 experiments/plot_dct.py                                 # DCT figure (paper)
+
+nix-shell --run "experiments/run_experiments.sh 30 50 70 90"    # app-trace replay
 python3 experiments/analyze.py                                  # tables
-python3 experiments/plot_experiments.py                         # figure
+python3 experiments/plot_experiments.py                         # supplementary figure
 ```
+
+## DCT benchmark: DMA Completion Time (primary)
+
+**Metric.** DCT — the device-operation analog of flow completion time:
+the time from the FIRST MMIO setup write of one device operation to the
+delivery of its completing status-poll response. Every sample therefore
+includes the operation's MMIO control round trips (setup writes,
+doorbell/trigger, status polls) — the dependent chain is what
+distinguishes a DCT from a bare flow. **DCT slowdown** = DCT under load /
+DCT of the same operation on the uncongested fabric — exactly the
+FCT-slowdown convention of the DCQCN/HPCC lineage (HPCC SIGCOMM'19;
+ConWeave SIGCOMM'23 reports avg+p99 FCT slowdown by flow-size bucket on
+this same simulator) and the RPC-completion slowdown of Homa
+[SIGCOMM'18], whose request→response chain is the closest analog to our
+setup→DMA→poll operations.
+
+**Operation classes.** `mmio` (setup + trigger + poll, no payload — pure
+register-access/doorbell round trips), `h2d_<S>` and `d2h_<S>` DMA for
+S ∈ {4K, 16K, 64K, 256K, 1M} (1 MiB = the guest driver's chunk cap).
+50 repetitions per class; the trace interleaves classes round-robin
+(one "rep" app = one event of every class) so every class samples all
+congestion phases; ×3 runs ×3 seeds ⇒ 450 samples per class per load.
+Being synthetic, the benchmark has no compute by definition — nothing is
+removed from an application — and the zero-endpoint-cost modeling is
+exact, not an approximation.
+
+**Scenarios.** Identical topology/placement/loads/seeds to the app-trace
+replay (below), with longer background windows (loads `-t 0.5`, incast
+`-d 0.8`) so every measured operation completes inside steady-state
+congestion — `analyze_dct.py` verifies this and warns otherwise.
+
+**Figure (`plot_dct.py` → `fig_dct`).** (a) H2D DCT slowdown vs. size
+(mmio at the 64 B position), (b) D2H, (c) pooled slowdown CDF, 90 % load
+vs. incast. Median solid, p99 dashed, one color per load, log-log — the
+standard FCT-slowdown presentation.
 
 ## Methodology (paper text source)
 
@@ -184,10 +235,12 @@ Per scenario `mix/jigsaw/exp_<scenario>_*`:
 `analyze.py` prints: per-scenario median/p95/p99 event slowdown vs.
 `load0`, total replay time, PFC pause counts, and per-app median slowdowns.
 
-## Paper figure
+## Supplementary figure (app-trace replay — not for the paper)
 
-`plot_experiments.py` (bar style matches the paper's E2E figures,
-jigsaw-overall/plot_benchmarks.py; needs numpy+matplotlib, e.g.
+Superseded as a paper figure by the DCT benchmark (apps without their
+compute must not be presented as app results). `plot_experiments.py`
+(bar style matches the paper's E2E figures, jigsaw-overall/
+plot_benchmarks.py; needs numpy+matplotlib, e.g.
 `nix-shell -p "python3.withPackages (p: [p.numpy p.matplotlib])"`):
 
 ```
@@ -212,10 +265,13 @@ reported as `analyze.py` tables (paper text), not figure panels.
 Robustness sentence (optional, no figure): rerun one load point with
 `CC_MODE 3` (HPCC) / `CC_MODE 7` (TIMELY) in the scenario config.
 
-## Results and conclusions (paper text source)
+## Results and conclusions (app-trace replay — SUPPORTING evidence)
 
 Numbers from the seeded 3-seed sweep (`analyze.py` output); all endpoint
-costs 0 = hardware JigSaw wire behavior.
+costs 0 = hardware JigSaw wire behavior. For the paper these back the
+correctness claim and cross-check the DCT curves; per-app slowdown
+numbers are NOT paper results (see the scope note at the top). DCT
+results land in a section above this one once the campaign finishes.
 
 ### Background load sweep (panel (a) + analyze.py percentile table)
 

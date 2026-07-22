@@ -122,6 +122,11 @@ def main():
             if p is not None:
                 pauses_total += p
                 pauses_seen = True
+        if not pooled:
+            # scenario family doesn't join the load0 baseline (e.g. the
+            # dct_* synthetic benchmark, which has its own baseline and
+            # analyzer: analyze_dct.py)
+            continue
         pooled.sort()
         print("%s, %d, %.3f, %.3f, %.3f, [%.3f-%.3f], [%.3f-%.3f], %s" %
               (fam, len(families[fam]),
