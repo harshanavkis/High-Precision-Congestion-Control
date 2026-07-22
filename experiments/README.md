@@ -48,8 +48,9 @@ evaluated exclusively on the real testbed (its costs are CPU- and
 memcpy-bound endpoint effects that a packet-level network simulation
 would have to assume rather than measure); simulating it here would add
 modeled constants without adding evidence. The congestion study asks a
-network question, and both systems' network-facing traffic pattern is
-the same wire protocol — so the hardware-JigSaw replay covers it.
+network question, and both systems present the same traffic shape to
+the fabric — small control messages and bulk payloads on one RC
+connection — so the hardware-JigSaw replay covers it.
 
 Zero compute is a deliberate design choice, for two reasons. First, it
 makes every replayed event pure communication, so per-event slowdowns
@@ -183,24 +184,30 @@ Per scenario `mix/jigsaw/exp_<scenario>_*`:
 `analyze.py` prints: per-scenario median/p95/p99 event slowdown vs.
 `load0`, total replay time, PFC pause counts, and per-app median slowdowns.
 
-## Paper figures
+## Paper figure
 
-`plot_experiments.py` (style follows jigsaw-overall/plot_benchmarks.py;
-needs numpy+matplotlib, e.g. `nix-shell -p "python3.withPackages (p: [p.numpy p.matplotlib])"`):
+`plot_experiments.py` (bar style matches the paper's E2E figures,
+jigsaw-overall/plot_benchmarks.py; needs numpy+matplotlib, e.g.
+`nix-shell -p "python3.withPackages (p: [p.numpy p.matplotlib])"`):
 
 ```
 python3 experiments/plot_experiments.py
-# -> experiments/fig_congestion.{png,pdf}          (event percentiles + CDF)
-# -> experiments/fig_congestion_apps.{png,pdf}     (per-app comm. slowdown)
-# -> experiments/fig_congestion_classes.{png,pdf}  (per-event-class mechanisms)
+# -> experiments/fig_congestion.{png,pdf}   (ONE figure, two panels)
 ```
 
-Two panels:
-- **(a)** median/p95/p99 event slowdown vs. background load (x = 30..90 %).
-  Cross-pod placement makes this simultaneously the multi-tier/cross-rack
-  answer to review A.2.
-- **(b)** incast: slowdown distribution (or time series around bursts)
-  under PFC pause pressure.
+- **(a)** Per-application communication-time slowdown vs. background
+  load, grouped bars (one group per app + trailing geomean group, one
+  bar per load level, log y, seed min-max whiskers; ratio annotations
+  on the geomean group and the single worst bar). Same visual language
+  as the paper's per-app E2E figures, so the reader maps apps across
+  figures. Cross-pod placement makes this simultaneously the
+  multi-tier/cross-rack answer to review A.2.
+- **(b)** Incast under PFC pause pressure: per-event slowdown CDF,
+  90 % background load vs. the incast, p99 marked on both curves —
+  realistic-load tails vs. pathological pause storms in one panel.
+
+The pooled event percentiles and the per-event-class decomposition are
+reported as `analyze.py` tables (paper text), not figure panels.
 
 Robustness sentence (optional, no figure): rerun one load point with
 `CC_MODE 3` (HPCC) / `CC_MODE 7` (TIMELY) in the scenario config.
@@ -210,7 +217,7 @@ Robustness sentence (optional, no figure): rerun one load point with
 Numbers from the seeded 3-seed sweep (`analyze.py` output); all endpoint
 costs 0 = hardware JigSaw wire behavior.
 
-### Panel (a): slowdown vs. background load
+### Background load sweep (panel (a) + analyze.py percentile table)
 
 **Observation.** The median event slowdown is nearly flat: 1.007 / 1.016 /
 1.026 / 1.030 at 30/50/70/90 % background load — the *typical* device
@@ -235,7 +242,7 @@ transfer events accumulate more exposures to tail RTTs (spmv 3.5×,
 dotproduct 1.7×, transpose 1.7× at 70 %), while apps dominated by few
 bulk transfers amortize them (guassian, blackscholes, bfs ≤ 1.03×).
 
-**Per-application view (fig_congestion_apps, recommended for the paper).**
+**Per-application view (fig_congestion panel (a)).**
 Event-level pooled percentiles weight applications by their event count —
 guassian alone contributes 68 % of the samples — so we also report each
 application's *total communication time* slowdown, weighting every app
@@ -259,9 +266,9 @@ tail events absorb the queueing (p99 ≤ 12×) — the same tail inflation
 any RDMA tenant on the fabric experiences — and never a correctness
 issue: every event in every scenario completes, in order.*
 
-### Per-event-class view (`fig_congestion_classes`)
+### Per-event-class view (`analyze.py` table, paper text)
 
-The per-app plot shows *that* applications differ; the class view shows
+The per-app panel shows *that* applications differ; the class view shows
 *why*. Splitting every replayed event by kind separates the two
 congestion mechanisms:
 
