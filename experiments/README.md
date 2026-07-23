@@ -265,8 +265,43 @@ group and the single worst bar. Expected reading: compute-heavy apps
 compute-bound apps end-to-end, and fig_dct explains where the pain
 actually lives.
 
-**Results.** [PENDING — campaign launched Jul 23; write the numbers
-here and into REBUTTAL.md C.3 when it lands.]
+**Results.** [PENDING — loaded-sweep campaign interrupted Jul 23
+(load0, load30 ×3, load50_s1 done; resumable — run_apps.sh skips
+existing outputs); per user decision the paper's congestion figure is
+fig_dct only, so the loaded sweep is supplementary/validation. Restart
+when convenient and write the numbers here.]
+
+## A.2: topology delta + RTT curve (`run_a2.sh`, MEASURED Jul 23)
+
+Idle-fabric app batteries, compute at the ASIC clock (identical
+convention to the e2e_ sweep), sim-vs-sim ratios only. Zero endpoint
+costs understate the communication share, so these OVERSTATE the RTT
+penalty — conservative upper bounds.
+
+**Topology delta** (1-switch `topo_2n1s` → k=4 fat-tree cross-pod,
+1 µs/link): **geomean 1.042×** — moving the device from next-door to
+across a 3-tier datacenter costs ~4 % end-to-end. Compute-heavy apps
+are untouched (transpose 1.002×, spmv 1.003×, kmeans 1.005×); the
+worst case is the MMIO-heaviest app, bfs, at 1.219×. The per-op costs
+behind this are the fig_dct idle baselines (mmio 24.4 µs, 1 MiB H2D
+111.6 µs cross-pod).
+
+**RTT curve** (fat-tree, per-link propagation delay swept; ratios vs.
+the 0.5 µs/link point):
+
+| per-link delay | geomean e2e | worst app |
+|---|---|---|
+| 0.5 µs | 1.000× | 1.000× |
+| 1 µs | 1.031× | 1.156× |
+| 2.5 µs | 1.119× | 1.620× |
+| 5 µs | 1.262× | 2.331× |
+
+Monotone, graceful degradation across the realistic datacenter RTT
+range; even at the generous 5 µs/link end (well beyond typical 3-tier
+fabrics) the geomean penalty is ~26 %. Together with fig_dct (the
+congestion axis), this answers review A.2's "would the results hold
+cross-rack": path length costs ~4 % (bounded), congestion costs are
+tail-bounded, and both are quantified rather than asserted.
 
 Robustness sentence (optional, no figure): rerun one load point with
 `CC_MODE 3` (HPCC) / `CC_MODE 7` (TIMELY) in the scenario config —
