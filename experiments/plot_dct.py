@@ -157,9 +157,9 @@ def main():
         1, 3, figsize=FIGURE_SIZE,
         gridspec_kw={'width_ratios': [1.2, 1, 1], 'wspace': 0.22})
     plot_direction(ax_a, per_load, loads, 'h2d', True,
-                   '(a) H2D DCT slowdown vs. size')
+                   '(a) H2D slowdown under constant load')
     plot_direction(ax_b, per_load, loads, 'd2h', False,
-                   '(b) D2H DCT slowdown vs. size')
+                   '(b) D2H slowdown under constant load')
     # one shared legend: colors = loads, linestyle = stat
     handles = [plt.Line2D([], [], color=LOAD_COLORS[l], marker='o',
                           markeredgecolor='k', linewidth=2,
@@ -171,7 +171,7 @@ def main():
     ax_a.legend(handles=handles, loc='upper left', frameon=True,
                 fontsize=FS['legend'] - 1, ncol=2, columnspacing=0.9,
                 handlelength=1.6, borderaxespad=0.3)
-    plot_cdf(ax_c, args.dir, base, '(c) Incast / PFC pause pressure')
+    plot_cdf(ax_c, args.dir, base, '(c) DCT slowdown under periodic incast')
     plt.savefig(args.out + ".png", dpi=300, bbox_inches='tight')
     plt.savefig(args.out + ".pdf", bbox_inches='tight')
     print("wrote %s.{png,pdf}" % args.out)

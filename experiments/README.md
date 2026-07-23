@@ -68,10 +68,11 @@ analyzers join the baseline by (rep, event) — exact because the idle
 fabric is deterministic — so extra replays need no matching baseline
 runs.
 
-**Figure (`plot_dct.py` → `fig_dct`).** (a) H2D DCT slowdown vs. size
-(mmio at the 64 B position), (b) D2H — median solid, p99 dashed, one
-color per load, the standard FCT-slowdown presentation. (c) The
-periodic incast as a FULL PER-CLASS CDF split: one curve per operation
+**Figure (`plot_dct.py` → `fig_dct`).** (a) "H2D slowdown under
+constant load" vs. size (mmio at the 64 B position), (b) "D2H slowdown
+under constant load" — median solid, p99 dashed, one color per load,
+the standard FCT-slowdown presentation. (c) "DCT slowdown under
+periodic incast" as a FULL PER-CLASS CDF split: one curve per operation
 class (color = size, solid = H2D, dashed = D2H, mmio black). The 90 %
 load curve is deliberately NOT overlaid on (c): the two scenarios
 differ in kind — persistent distributed load vs. intermittent localized
