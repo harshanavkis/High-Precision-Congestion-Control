@@ -27,11 +27,23 @@ BG_HOSTS="1,2,3,4,5,6,7,8,9,10,11,12,13,14"
 python2 experiments/gen_fattree.py > $MIX/topo_fat_k4.txt
 python2 experiments/gen_dct_trace.py -r $REPS -o $MIX/trace_dct.txt
 
-# Same 12 x 4 MiB burst-per-4ms incast as run_experiments.sh (48 MiB
-# aggregate > 32 MB shared buffer engages PFC), but bursting for 0.8 s so
-# the whole DCT battery replays under pause pressure.
-python2 experiments/gen_incast.py -m 12 -s 4194304 -p 0.004 -t 2.0 -d 0.8 \
+# Periodic incast WITH GAPS: 12 x 4 MiB (48 MiB aggregate > 32 MB shared
+# buffer, so PFC pause propagation genuinely engages per burst) every
+# 12 ms — ~3.8 ms drain + ~8 ms gap at 100 G. The 4 ms period used by
+# run_experiments.sh saturates the victim link CONTINUOUSLY (demand ~=
+# link rate), which blacks out the wire for the whole storm; the battery
+# then completes after the storm and per-op percentiles measure mostly
+# uncongested samples (analyze_dct.py's guard catches this). The gapped
+# variant is the classic incast: ops in gaps are untouched, ops
+# overlapping a burst stall for up to its drain time.
+python2 experiments/gen_incast.py -m 12 -s 4194304 -p 0.012 -t 2.0 -d 0.4 \
 	--target 14 -o $MIX/bg_dct_incast.txt
+
+# Saturating storm variant (blackout bound, reported as stall/blackout
+# characterization only — see analyze_dct.py note): bursts every 4 ms
+# for 0.8 s.
+python2 experiments/gen_incast.py -m 12 -s 4194304 -p 0.004 -t 2.0 -d 0.8 \
+	--target 14 -o $MIX/bg_dct_incastsat.txt
 
 write_config () { # $1 = scenario name, $2 = flow file
 	sed -e "s|TOPOLOGY_FILE .*|TOPOLOGY_FILE mix/jigsaw/topo_fat_k4.txt|" \
@@ -72,5 +84,8 @@ done
 
 write_config dct_incast mix/jigsaw/bg_dct_incast.txt
 run_one dct_incast
+
+write_config dct_incastsat mix/jigsaw/bg_dct_incastsat.txt
+run_one dct_incastsat
 
 echo "=== done; analyze with: python3 experiments/analyze_dct.py ==="

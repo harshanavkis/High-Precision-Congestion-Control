@@ -59,8 +59,61 @@ congestion — `analyze_dct.py` verifies this and warns otherwise.
 
 **Figure (`plot_dct.py` → `fig_dct`).** (a) H2D DCT slowdown vs. size
 (mmio at the 64 B position), (b) D2H, (c) pooled slowdown CDF, 90 % load
-vs. incast. Median solid, p99 dashed, one color per load, log-log — the
+vs. periodic incast. Median solid, p99 dashed, one color per load — the
 standard FCT-slowdown presentation.
+
+### DCT results (paper text source; campaign Jul 22–23 2026)
+
+**Baseline (idle cross-pod 3-tier fabric).** mmio ping 24.4 µs; H2D
+24.9 → 111.6 µs (4K → 1M, wire serialization + control RTTs); D2H hides
+under the poll chain up to 64K (24.4 µs), 1M = 99.7 µs. Perfectly
+deterministic (min = max) on the idle fabric.
+
+**Load sweep (WebSearch 30–90 %, 3 seeds, 450 samples/class/load).**
+- **MMIO ping: median ≤ 1.18× at up to 90 % load** (1.01/1.03/1.04/1.18);
+  p99 4.3 → 8.4× (absolute ≤ 0.2 ms). Register accesses ride single
+  packets — they see per-packet queueing only, never throttling.
+- Small DMA (≤ 64K): medians ≤ 1.19× at 90 %.
+- 1 MiB DMA: median 1.35 → 1.98×, p99 11 → 21× — many-packet flows
+  absorb shared-queue occupancy plus DCQCN rate control, the same
+  elephant-flow tax any RDMA tenant pays (compare HPCC-style FCT
+  slowdown for large flows).
+- Tail shape: the p99 ratio is U-shaped in size — small ops divide a
+  fixed per-packet queueing delay by a tiny idle DCT, 1 MiB ops pay
+  throttling, mid sizes (64K) sit between the two mechanisms.
+- Pooled: median 1.06/1.19/1.35/1.44×, p99 ≈ 11–12×; PFC essentially
+  silent (0/0/17/32 pause frames).
+
+**Periodic incast (12 × 4 MiB every 12 ms into the device's ToR; 48 MiB
+burst > 32 MB shared buffer ⇒ PFC engages, 39 pauses; ~3.8 ms drain +
+~8 ms gap).** Median 1.00, pooled p95 1.34, p99 7.0×; worst class
+h2d_256K p99 24.6× (≈ 1.1 ms ≈ one burst drain). The classic incast is
+*absorbed*: >90 % of ops fall in the gaps and are untouched; an op
+overlapping a burst stalls for up to about one drain time. Notably, a
+steady 90 % background hurts the tail MORE than this periodic incast.
+
+**Saturating storm (4 ms period ⇒ aggregate demand ≈ link rate, 0.79 s,
+484k pause frames).** A wire blackout, reported as a blackout bound —
+NOT percentiles: only 118/1650 ops (0.6 % of idle throughput) complete
+while the storm lasts; single ops stall up to 28.5 ms (≈ 1170× the idle
+mmio DCT); the whole battery stretches 12.4×. (Per-op percentiles would
+mostly measure the post-storm quiet fabric — the analyze_dct.py
+steady-state guard flags exactly this; the same artifact retroactively
+invalidates the old app-trace incast percentiles, where 817/1152 events
+finished after the storm.)
+
+**Correctness.** Every operation in every scenario — loads, periodic
+incast, saturating storm — completes with its dependencies intact, in
+order. Congestion delays; it never reorders or drops.
+
+**Takeaway.** *The operations that define JigSaw's latency floor — MMIO
+register accesses and small DMA — keep near-idle medians even at 90 %
+background load on a shared 3-tier fabric; only MiB-scale transfers pay
+the elephant-flow tax every RDMA tenant pays (≤ 2× median, ~20× p99).
+PFC touches JigSaw only under deliberately pathological incast:
+periodic buffer-overflowing bursts cost ms-scale stalls to the few
+overlapping ops, and only a sustained line-rate storm blacks out the
+path — stalling operations, never corrupting them.*
 
 ## Methodology (paper text source)
 
@@ -354,6 +407,14 @@ spmv/kmeans = bulk-dominated -> throttling tail), and a single app
 would sample only one mechanism.
 
 ### Panel (b): incast / PFC pause pressure
+
+> **SUPERSEDED (Jul 23).** The DCT campaign's steady-state guard showed
+> this scenario (4 ms period = continuous link-rate demand) blacks out
+> the wire: 817/1152 events here finished AFTER the storm, so the
+> percentiles below mix uncongested samples and the "~90 % unaffected"
+> reading is a timing artifact, not storm gaps. Superseded by the DCT
+> periodic-incast (real gaps) + saturating-storm blackout-bound
+> analysis in the DCT results section above. Kept for the record.
 
 **Observation.** Under a pathological 12:1 incast into the device's ToR
 (48 MiB aggregate bursts every 4 ms, exceeding the 32 MB shared buffer),

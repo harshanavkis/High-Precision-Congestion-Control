@@ -68,26 +68,30 @@ def class_slowdowns(directory, base, family):
 
 
 def plot_direction(ax, per_load, loads, prefix, with_mmio, title):
-    xs = ([MMIO_X] if with_mmio else []) + SIZES
+    # categorical size buckets (FCT-slowdown figures bucket by size; the
+    # 4K..1M grid is log-uniform anyway and a raw log axis would leave a
+    # dead span between the 64 B mmio ping and 4K)
+    classes = ((['mmio'] if with_mmio else []) +
+               ['%s_%dK' % (prefix, s // 1024) for s in SIZES])
+    labels = ((['mmio'] if with_mmio else []) +
+              ['%dK' % (s // 1024) if s < 1048576 else '1M' for s in SIZES])
+    xs = range(len(classes))
+    top = 1.0
     for l in loads:
         cls_slow = per_load[l]
         for stat, f, ls, mk in [('median', statistics.median, '-', 'o'),
                                 ('p99', lambda v: pct(v, 0.99), '--', '^')]:
-            ys = []
-            for x in xs:
-                c = 'mmio' if x == MMIO_X else '%s_%dK' % (prefix, x // 1024)
-                ys.append(f(cls_slow[c]))
+            ys = [f(cls_slow[c]) for c in classes]
+            top = max(top, max(ys))
             ax.plot(xs, ys, label='%d%% %s' % (l, stat),
                     color=LOAD_COLORS[l], linestyle=ls, marker=mk,
                     markersize=9, linewidth=2, markeredgecolor='k',
                     alpha=0.9)
-    ax.set_xscale('log')
+    ax.axhline(1.0, color='gray', linewidth=1, zorder=0)
     ax.set_yscale('log')
-    ax.set_xticks(xs)
-    ax.set_xticklabels((['mmio'] if with_mmio else []) +
-                       ['%dK' % (s // 1024) if s < 1048576 else '1M'
-                        for s in SIZES],
-                       fontsize=FS['tick'])
+    ax.set_ylim(top=top * 2.2)
+    ax.set_xticks(list(xs))
+    ax.set_xticklabels(labels, fontsize=FS['tick'])
     ax.minorticks_off()
     ax.tick_params(axis='y', labelsize=FS['tick'])
     ax.set_xlabel('Operation size', fontsize=FS['label'])
@@ -98,8 +102,10 @@ def plot_direction(ax, per_load, loads, prefix, with_mmio, title):
 
 
 def plot_cdf(ax, directory, base, title):
-    for fam, color, label in [('dct_load90', '#7d54b2', '90% load'),
-                              ('dct_incast', '#d62728', 'incast (PFC)')]:
+    for fam, color, label, off, align in [
+            ('dct_load90', '#7d54b2', '90% load', (8, -14), 'left'),
+            ('dct_incast', '#d62728', 'periodic incast (PFC)',
+             (-8, -16), 'right')]:
         pooled = sorted(sum(class_slowdowns(directory, base, fam).values(),
                             []))
         if not pooled:
@@ -110,8 +116,8 @@ def plot_cdf(ax, directory, base, title):
         ax.plot([p99], [0.99], marker='o', color=color, markersize=8,
                 markeredgecolor='k', zorder=5)
         ax.annotate('p99 %.0fx' % p99 if p99 >= 10 else 'p99 %.1fx' % p99,
-                    xy=(p99, 0.99), xytext=(-8, -18),
-                    textcoords='offset points', ha='right',
+                    xy=(p99, 0.99), xytext=off,
+                    textcoords='offset points', ha=align,
                     fontsize=FS['annotation'], color=color)
     ax.set_xscale('log')
     ax.set_xlabel('DCT slowdown', fontsize=FS['label'])
@@ -152,8 +158,9 @@ def main():
                            label='median'),
                 plt.Line2D([], [], color='gray', linestyle='--', linewidth=2,
                            label='p99')]
-    ax_a.legend(handles=handles, loc='upper right', frameon=True,
-                fontsize=FS['legend'], ncol=2, columnspacing=1.0)
+    ax_a.legend(handles=handles, loc='upper left', frameon=True,
+                fontsize=FS['legend'] - 1, ncol=2, columnspacing=0.9,
+                handlelength=1.6, borderaxespad=0.3)
     plot_cdf(ax_c, args.dir, base, '(c) Incast / PFC pause pressure')
     plt.savefig(args.out + ".png", dpi=300, bbox_inches='tight')
     plt.savefig(args.out + ".pdf", bbox_inches='tight')

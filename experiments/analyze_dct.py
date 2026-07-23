@@ -24,7 +24,16 @@ import statistics
 import sys
 
 SIZES = [4096, 16384, 65536, 262144, 1048576]
-BG_END_NS = {"dct_load": int(2.5e9), "dct_incast": int(2.8e9)}
+# background end per family prefix (longest prefix wins): the steady-state
+# guard flags ops that end after their scenario's background stopped.
+# dct_incast = periodic incast with gaps (bursts until 2.4 s);
+# dct_incastsat = saturating storm (bursts until 2.8 s) — expected to trip
+# the guard massively: the storm blacks out the wire, so the battery
+# mostly completes after it; its per-op percentiles are NOT meaningful,
+# only the blackout/stall characterization is.
+BG_END_NS = {"dct_load": int(2.5e9),
+             "dct_incast": int(2.4e9),
+             "dct_incastsat": int(2.8e9)}
 
 
 def class_of(kind, h2d, d2h):
@@ -114,8 +123,9 @@ def main():
         pauses[fam] = 0
         for sc in families[fam]:
             ev = read_events(os.path.join(args.dir, "exp_%s_events.txt" % sc))
-            bg_end = next((v for k, v in BG_END_NS.items() if fam.startswith(k)),
-                          None)
+            bg_end = next((v for k, v in sorted(BG_END_NS.items(),
+                                                key=lambda kv: -len(kv[0]))
+                           if fam.startswith(k)), None)
             late = sum(1 for v in ev.values() if bg_end and v[2] > bg_end)
             if late:
                 print("WARNING: %s: %d ops end after the background window "
