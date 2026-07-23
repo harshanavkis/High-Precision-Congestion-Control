@@ -279,7 +279,8 @@ costs understate the communication share, so these OVERSTATE the RTT
 penalty — conservative upper bounds.
 
 **Topology delta** (1-switch `topo_2n1s` → k=4 fat-tree cross-pod,
-1 µs/link): **geomean 1.042×** — moving the device from next-door to
+1 µs/link; figure: `plot_a2.py` → `fig_a2_topology`, house-style
+absolute-time bars with ratio annotations): **geomean 1.042×** — moving the device from next-door to
 across a 3-tier datacenter costs ~4 % end-to-end. Compute-heavy apps
 are untouched (transpose 1.002×, spmv 1.003×, kmeans 1.005×); the
 worst case is the MMIO-heaviest app, bfs, at 1.219×. The per-op costs
