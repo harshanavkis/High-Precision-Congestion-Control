@@ -78,16 +78,32 @@ def family_sort_key(fam):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="simulation/mix/jigsaw")
+    ap.add_argument("--prefix", default="",
+                    help="scenario prefix (e.g. 'e2e_' for the "
+                         "with-compute app sweep); baseline is "
+                         "exp_<prefix>load0")
+    ap.add_argument("--bg-end", type=float, default=None,
+                    help="background end time (s); warn about events "
+                         "ending after it (steady-state guard; use 2.9 "
+                         "for the e2e_ sweep)")
     args = ap.parse_args()
 
     paths = sorted(glob.glob(os.path.join(args.dir, "exp_*_events.txt")))
     scenarios = [re.match(r"^exp_(.*)_events\.txt$", os.path.basename(p)).group(1)
                  for p in paths]
-    if "load0" not in scenarios:
-        sys.exit("need the load0 baseline (exp_load0_events.txt)")
+    # keep only this prefix's scenarios: other families (dct_*, e2e_*)
+    # share (app, run, event) keys and would silently join the wrong
+    # baseline
+    scenarios = [sc for sc in scenarios
+                 if sc.startswith(args.prefix) and
+                 re.match(r"^(load|incast)", sc[len(args.prefix):])]
+    baseline = args.prefix + "load0"
+    if baseline not in scenarios:
+        sys.exit("need the %s baseline (exp_%s_events.txt)" %
+                 (baseline, baseline))
 
-    base = read_events(os.path.join(args.dir, "exp_load0_events.txt"))
-    kinds = read_event_kinds(os.path.join(args.dir, "exp_load0_events.txt"))
+    base = read_events(os.path.join(args.dir, "exp_%s_events.txt" % baseline))
+    kinds = read_event_kinds(os.path.join(args.dir, "exp_%s_events.txt" % baseline))
     print("baseline: %d events, total %.3f ms" %
           (len(base), sum(base.values()) / 1e6))
 
@@ -105,6 +121,19 @@ def main():
         pauses_total = 0
         pauses_seen = False
         for sc in families[fam]:
+            if args.bg_end is not None and fam != baseline:
+                late = 0
+                with open(os.path.join(args.dir,
+                                       "exp_%s_events.txt" % sc)) as f:
+                    for line in f:
+                        if line.startswith("#") or not line.strip():
+                            continue
+                        if int(line.split()[8]) > args.bg_end * 1e9:
+                            late += 1
+                if late:
+                    print("WARNING: %s: %d events end after the background "
+                          "window (%.1f s) — tail contaminated with "
+                          "uncongested samples" % (sc, late, args.bg_end))
             ev = read_events(os.path.join(args.dir, "exp_%s_events.txt" % sc))
             slow = sorted(ev[k] / base[k] for k in ev if k in base and base[k] > 0)
             if not slow:

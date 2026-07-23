@@ -115,6 +115,34 @@ periodic buffer-overflowing bursts cost ms-scale stalls to the few
 overlapping ops, and only a sustained line-rate storm blacks out the
 path — stalling operations, never corrupting them.*
 
+**Attributing the tails to the transport (paper text).** The class
+split separates three mechanisms that attribute differently:
+- *Small-op latency tails* (mmio p99 4–8×) are shared-queue queueing
+  behind bulk flows — not RoCE-specific, but exactly the tail the
+  post-DCQCN transport generation attacks (HPCC-class high-precision
+  CC keeps queues near-empty; Homa/NDP/EQDS-style receiver-driven
+  schemes prioritize short messages). Deployments can also shrink it
+  today, with no new transport: isolate JigSaw's control traffic in
+  its own RoCE traffic class (standard practice).
+- *The bulk-transfer tax* (1 MiB median 1.4–2×) is bandwidth sharing
+  on a loaded fabric — fundamental to ANY transport (max-min
+  fairness); better CC trims the tail but not the median. Do NOT claim
+  a transport swap removes this; it is small in absolute terms and
+  diluted by compute end-to-end.
+- *Incast stalls and the saturating-storm blackout* are specifically a
+  property of lossless RoCE's PFC. Transports that abandon PFC
+  (IRN-style selective-repeat lossy RDMA [SIGCOMM'18], Ultra Ethernet
+  Transport) remove this stall class outright.
+
+Framing: JigSaw layers above the fabric transport and requires only
+reliable, per-connection-ordered delivery — these tails are the
+fabric's, shared by every RDMA tenant, and they shrink on the fabric's
+own transport roadmap with no changes to JigSaw. Design note to state
+proactively: transports that deliver out of order within a connection
+(UET default modes, AWS SRD) would need explicit completion fences
+where JigSaw currently relies on same-QP ordering (payload before
+trigger); message-level completions provide exactly that hook.
+
 ## Methodology (paper text source)
 
 **Simulator.** We use the DCQCN authors' packet-level ns-3 simulator as
