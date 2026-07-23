@@ -79,6 +79,26 @@ bursts (~33 % duty at one ToR) — so a same-axes comparison would invite
 an apples-to-oranges read; the cross-comparison lives in the text with
 its duty-cycle qualifier.
 
+*Why lines for (a)/(b) but a CDF for (c) (presentation rationale,
+paper text).* A CDF earns its place when the distribution's SHAPE
+carries the finding. Under the incast the per-op distributions are
+bimodal — an untouched mass at 1.0 plus a burst-stall tail — and only
+a CDF shows that two-regime structure; summary percentiles would smear
+it away. Under the background-load sweep the distributions are smooth
+and unimodal with a stretched tail; their story is the TRENDS — how
+median and p99 move with operation size and load — which the
+percentile-vs-size lines show on two axes at once (size on x, load as
+color, statistic as line style). CDFs there would force giving up a
+dimension (one CDF per class × load = 24 curves per direction; fixing
+one load loses the sweep; faceting by load turns 2 panels into 8) and
+would hide the at-a-glance readings (throttling tax grows with size;
+U-shaped tail). This split also follows the community convention the
+DCQCN/HPCC-lineage reviewers expect: percentile-vs-size(-bucket) plots
+for load sweeps, CDFs reserved for scenario comparisons where the
+distribution shape is the result. (If distribution shape for the sweep
+is ever needed, a supplementary per-class CDF at 90 % load can be
+generated from existing data — no new simulation.)
+
 ### DCT results (paper text source; campaign Jul 22–23 2026)
 
 **Baseline (idle cross-pod 3-tier fabric).** mmio ping 24.4 µs; H2D
