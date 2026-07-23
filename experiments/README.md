@@ -375,6 +375,20 @@ logs as evidence the lossless machinery engaged.
 16 hosts (nodes 0–15), 20 switches (16–35), all links 100 Gbps / 1 µs,
 1:1 oversubscription.
 
+*Why k=4 (paper text).* No reviewer asked for a fat-tree per se:
+review A asked for "at least two tiers, possibly three" and review C
+for congestion from competing traffic. The k=4 fat-tree is the
+smallest standard 3-tier Clos that satisfies both at once: cross-pod
+placement forces every operation across all three tiers (5 hops, no
+shortcut), 14 non-JigSaw hosts provide genuine competing traffic over
+shared edge/agg/core links and shared switch buffers (with a ToR
+neighbor for the incast), and it follows the topology conventions of
+the DCQCN/HPCC simulator lineage, so the setup is instantly
+recognizable. Scaling up (k=8, 128 hosts) would lengthen neither the
+measured path (still 5 hops) nor add any congestion mechanism —
+queueing, DCQCN, and PFC propagation all already engage — while
+multiplying background-simulation cost ~8×.
+
 ```
         core:         32      33          34      35
                        `--------`----+----'--------'
