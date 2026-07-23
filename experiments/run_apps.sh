@@ -49,13 +49,32 @@ write_config () { # $1 = scenario name, $2 = flow file
 		sed -i "/^JIGSAW_RUNS/a JIGSAW_COMPUTE_NS_PER_CYCLE $COMPUTE_NS_PER_CYCLE" $MIX/config_exp_$1.txt
 }
 
-run_one () { # $1 = scenario name
-	echo "=== scenario $1 ==="
-	(cd $SIM && python2 ./waf --run "scratch/jigsaw mix/jigsaw/config_exp_$1.txt" 2>&1 | tail -2)
+# Scenarios run in PARALLEL (PAR at a time, default 4) by invoking the
+# built ns-3 binary directly (validated byte-identical to ./waf --run;
+# waf's lock would serialize concurrent runs). Existing non-empty
+# outputs are SKIPPED, so an interrupted campaign resumes where it
+# left off. If sources changed, run `python2 ./waf` once first.
+PAR="${PAR:-4}"
+
+run_one () { # $1 = scenario name (backgrounded by the caller)
+	echo "=== scenario $1: started ==="
+	(cd $SIM && LD_LIBRARY_PATH=build ./build/scratch/jigsaw \
+		"mix/jigsaw/config_exp_$1.txt" \
+		> "mix/jigsaw/log_$1.txt" 2>&1)
+	echo "=== scenario $1: done ($(tail -2 $MIX/log_$1.txt | head -1)) ==="
+}
+
+launch () { # $1 = scenario name — skip finished, cap concurrency
+	if [ -s "$MIX/exp_$1_events.txt" ]; then
+		echo "=== scenario $1: skipped (output exists) ==="
+		return
+	fi
+	while [ "$(jobs -r | wc -l)" -ge "$PAR" ]; do wait -n; done
+	run_one "$1" &
 }
 
 write_config e2e_load0 mix/jigsaw/flow_none.txt
-run_one e2e_load0
+launch e2e_load0
 
 for L in $LOADS; do
 	for S in $SEEDS; do
@@ -64,8 +83,9 @@ for L in $LOADS; do
 			--hosts $BG_HOSTS -l 0.$L -b 100G -t 0.9 --seed $S \
 			-o $MIX/bg_e2e_load${L}_s${S}.txt
 		write_config e2e_load${L}_s${S} mix/jigsaw/bg_e2e_load${L}_s${S}.txt
-		run_one e2e_load${L}_s${S}
+		launch e2e_load${L}_s${S}
 	done
 done
+wait
 
 echo "=== done; analyze with: python3 experiments/analyze.py --prefix e2e_ ==="

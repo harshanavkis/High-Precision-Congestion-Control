@@ -54,19 +54,27 @@ write_config () { # $1 = scenario, $2 = topology file, $3 = host, $4 = device
 	    $MIX/config_calib.txt > $MIX/config_exp_$1.txt
 }
 
-run_one () { # $1 = scenario name
-	echo "=== scenario $1 ==="
-	(cd $SIM && python2 ./waf --run "scratch/jigsaw mix/jigsaw/config_exp_$1.txt" 2>&1 | tail -2)
+# All scenarios run IN PARALLEL by invoking the built ns-3 binary
+# directly (validated byte-identical to a ./waf --run of the same
+# config; waf's lock would serialize concurrent invocations). If
+# sources changed, run `python2 ./waf` once first to rebuild.
+run_one () { # $1 = scenario name (backgrounded by the caller)
+	echo "=== scenario $1: started ==="
+	(cd $SIM && LD_LIBRARY_PATH=build ./build/scratch/jigsaw \
+		"mix/jigsaw/config_exp_$1.txt" \
+		> "mix/jigsaw/log_$1.txt" 2>&1)
+	echo "=== scenario $1: done ($(tail -2 $MIX/log_$1.txt | head -1)) ==="
 }
 
 # 1-switch: calibration layout (host 0 - switch 2 - device 1)
 write_config a2_1sw mix/jigsaw/topo_2n1s.txt 0 1
-run_one a2_1sw
+run_one a2_1sw &
 
 # RTT curve on the fat-tree (host 0, device 15, cross-pod)
 for D in 500 2500 5000; do
 	write_config a2_rtt${D} mix/jigsaw/topo_fat_k4_d${D}.txt 0 15
-	run_one a2_rtt${D}
+	run_one a2_rtt${D} &
 done
+wait
 
 echo "=== done; analyze with: python3 experiments/analyze_a2.py ==="
