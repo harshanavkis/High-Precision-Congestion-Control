@@ -32,7 +32,7 @@ SIZES = [4096, 16384, 65536, 262144, 1048576]
 # mostly completes after it; its per-op percentiles are NOT meaningful,
 # only the blackout/stall characterization is.
 BG_END_NS = {"dct_load": int(2.5e9),
-             "dct_incast": int(2.4e9),
+             "dct_incast": int(2.8e9),
              "dct_incastsat": int(2.8e9)}
 
 
@@ -56,10 +56,23 @@ def read_events(path):
             if line.startswith("#") or not line.strip():
                 continue
             p = line.split()
+            if len(p) < 11:
+                # truncated final line (killed run) — skip, don't crash
+                continue
             out[(p[0], int(p[1]), int(p[2]))] = (
                 class_of(int(p[3]), int(p[4]), int(p[5])),
                 int(p[9]), int(p[8]))
     return out
+
+
+def base_lookup(base):
+    """{(rep, event): dur_ns} from the baseline's run 0.
+
+    The idle fabric is deterministic (per-class min == max across all
+    reps and runs — verified), so joining by (rep, event) is exact and
+    lets a scenario replay the battery MORE times than the baseline did
+    (e.g. the 12-run periodic incast for denser tail sampling)."""
+    return {(k[0], k[2]): v[1] for k, v in base.items() if k[1] == 0}
 
 
 def pfc_pauses(path):
@@ -116,6 +129,7 @@ def main():
         if sc != "dct_load0":
             families.setdefault(family_of(sc), []).append(sc)
 
+    base0 = base_lookup(base)
     per_class = {}   # {family: {class: [slowdowns]}}
     pooled = {}      # {family: [slowdowns]}
     pauses = {}
@@ -132,8 +146,9 @@ def main():
                       "(%.1f s) — tail is contaminated with uncongested "
                       "samples" % (sc, late, bg_end / 1e9))
             for k, (cls, dur, _) in ev.items():
-                if k in base and base[k][1] > 0:
-                    s = dur / base[k][1]
+                b = base0.get((k[0], k[2]), 0)
+                if b > 0:
+                    s = dur / b
                     per_class.setdefault(fam, {}).setdefault(cls, []).append(s)
                     pooled.setdefault(fam, []).append(s)
             p = pfc_pauses(os.path.join(args.dir, "exp_%s_pfc.txt" % sc))

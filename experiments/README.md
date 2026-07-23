@@ -1,30 +1,36 @@
 # JigSaw congestion experiments
 
 Fat-tree load sweep + incast (PFC pressure) for JigSaw's device-interaction
-traffic. All endpoint-local costs are 0, so every measured slowdown is
-**network-induced** — the question the review actually asks. The
-uncongested fat-tree run (`load0` / `dct_load0`) is the baseline all
-scenarios are normalized against.
+traffic, all normalized against the same scenario family's uncongested
+fat-tree run (`*load0`).
 
-**Two experiments share the harness:**
+**Three experiments share the harness:**
 
-1. **DCT benchmark (PRIMARY — the paper result).** Synthetic operation
-   classes; see "DCT benchmark" below.
-2. **Vortex app-trace replay (supporting only).** The 20-app zero-compute
-   replay. NOT presented as per-application results (apps without their
-   compute would be misleading); it serves as (i) the correctness-under-
-   congestion evidence on a realistic event mix — all 1152 events complete
-   with dependencies intact in every scenario — and (ii) a cross-check
-   that the DCT curves generalize to real event sequences.
+1. **DCT benchmark (paper figure `fig_dct` — the per-OPERATION result).**
+   Synthetic operation classes, all endpoint costs 0, so every measured
+   slowdown is pure network; see "DCT benchmark" below.
+2. **Per-app E2E sweep (paper figure `fig_congestion` — the per-APP
+   result).** The 20 Vortex traces WITH their compute cycles modeled at
+   the Vortex-ASIC clock, so per-app slowdowns are end-to-end numbers;
+   see "Per-app E2E sweep" below.
+3. **Zero-compute app-trace replay (SUPPORTING only, run first
+   historically).** NOT presented as per-application results (apps
+   without their compute would be misleading); retained as (i)
+   correctness-under-congestion evidence on a realistic event mix and
+   (ii) a cross-check that the DCT curves generalize to real event
+   sequences.
 
 ```
-nix-shell --run "experiments/run_dct.sh 30 50 70 90"            # DCT campaign
-python3 experiments/analyze_dct.py                              # DCT tables
-python3 experiments/plot_dct.py                                 # DCT figure (paper)
+nix-shell --run "experiments/run_dct.sh 30 50 70 90"          # DCT campaign
+python3 experiments/analyze_dct.py                            # DCT tables
+python3 experiments/plot_dct.py                               # -> fig_dct (paper)
 
-nix-shell --run "experiments/run_experiments.sh 30 50 70 90"    # app-trace replay
-python3 experiments/analyze.py                                  # tables
-python3 experiments/plot_experiments.py                         # supplementary figure
+nix-shell --run "experiments/run_apps.sh 30 50 70 90"         # per-app E2E campaign
+python3 experiments/analyze.py --prefix e2e_ --bg-end 2.9     # tables + guard
+python3 experiments/plot_experiments.py                       # -> fig_congestion (paper)
+
+nix-shell --run "experiments/run_experiments.sh 30 50 70 90"  # zero-compute replay
+python3 experiments/analyze.py                                # supporting tables
 ```
 
 ## DCT benchmark: DMA Completion Time (primary)
@@ -53,14 +59,25 @@ removed from an application — and the zero-endpoint-cost modeling is
 exact, not an approximation.
 
 **Scenarios.** Identical topology/placement/loads/seeds to the app-trace
-replay (below), with longer background windows (loads `-t 0.5`, incast
+replay (below), with longer background windows (loads `-t 0.5`, incasts
 `-d 0.8`) so every measured operation completes inside steady-state
-congestion — `analyze_dct.py` verifies this and warns otherwise.
+congestion — `analyze_dct.py` verifies this and warns otherwise. The
+periodic incast replays the battery 12× (vs. 3× elsewhere): per-class
+tail percentiles need dense sampling (600 samples/class), and the
+analyzers join the baseline by (rep, event) — exact because the idle
+fabric is deterministic — so extra replays need no matching baseline
+runs.
 
 **Figure (`plot_dct.py` → `fig_dct`).** (a) H2D DCT slowdown vs. size
-(mmio at the 64 B position), (b) D2H, (c) pooled slowdown CDF, 90 % load
-vs. periodic incast. Median solid, p99 dashed, one color per load — the
-standard FCT-slowdown presentation.
+(mmio at the 64 B position), (b) D2H — median solid, p99 dashed, one
+color per load, the standard FCT-slowdown presentation. (c) The
+periodic incast as a FULL PER-CLASS CDF split: one curve per operation
+class (color = size, solid = H2D, dashed = D2H, mmio black). The 90 %
+load curve is deliberately NOT overlaid on (c): the two scenarios
+differ in kind — persistent distributed load vs. intermittent localized
+bursts (~33 % duty at one ToR) — so a same-axes comparison would invite
+an apples-to-oranges read; the cross-comparison lives in the text with
+its duty-cycle qualifier.
 
 ### DCT results (paper text source; campaign Jul 22–23 2026)
 
@@ -85,12 +102,56 @@ deterministic (min = max) on the idle fabric.
   silent (0/0/17/32 pause frames).
 
 **Periodic incast (12 × 4 MiB every 12 ms into the device's ToR; 48 MiB
-burst > 32 MB shared buffer ⇒ PFC engages, 39 pauses; ~3.8 ms drain +
-~8 ms gap).** Median 1.00, pooled p95 1.34, p99 7.0×; worst class
-h2d_256K p99 24.6× (≈ 1.1 ms ≈ one burst drain). The classic incast is
-*absorbed*: >90 % of ops fall in the gaps and are untouched; an op
-overlapping a burst stalls for up to about one drain time. Notably, a
-steady 90 % background hurts the tail MORE than this periodic incast.
+burst > 32 MB shared buffer ⇒ PFC engages, 144 pauses; ~4 ms drain +
+~8 ms gap; battery replayed 12× ⇒ 600 samples/class).** Median 1.00 in
+EVERY class; pooled p95 1.31, p99 4.7×. The worst per-class tails are
+mmio p99 16.6× (≈ 0.4 ms) and h2d_1M p99 10× (≈ 1.1 ms) — always a
+fraction of one burst drain. The classic incast is *absorbed*; notably,
+a steady 90 % background hurts the tail MORE than this periodic incast
+(pooled p99 12.3× vs 4.7×) — with the duty-cycle qualifier: the
+persistent load exposes every op on every hop all the time, while the
+incast exposes ~a third of the timeline at one switch; per incident the
+incast stall is far larger (ms-scale vs tens–hundreds of µs).
+
+**Reading panel (c) — the per-class incast CDFs (paper text).** Every
+curve is bimodal: a flat mass at exactly 1.0 (ops that ran in the
+gaps) and a thin tail (ops overlapping a burst). Three structures:
+- *Exposure grows with op duration, damage does not.* The probability
+  of being affected at all scales with the op's temporal cross-section
+  — 22 % of 24 µs mmio pings touch congestion vs 58 % of ~112 µs 1 MiB
+  H2D ops — but the stall MAGNITUDE is set by pause timing (how much
+  of the drain remains), not by op size: absolute tails are 0.4–1.1 ms
+  across all classes. That is why the size split matters for the
+  CDF shapes yet the y-axis ratios shrink as the idle baseline grows.
+- *Direction asymmetry.* PFC pauses stop traffic flowing INTO the
+  victim ToR (agg→edge, toward the device); the reverse direction is
+  never paused. H2D payload bytes cross the paused direction — h2d_1M
+  p99 10× — while D2H payloads travel the safe direction: d2h_1M is
+  "touched" often (44 %, its single-packet trigger/poll-request legs
+  are exposed) but barely delayed (p99 1.1×).
+- *Convergence note (internal).* The earlier 150-sample run showed
+  h2d_256K p99 24.6× — the documented small-sample lottery; at 600
+  samples/class that class converges to 4.7× and the true tail
+  ranking (mmio, h2d_1M) emerges. Quote only the dense-run numbers.
+
+**DCQCN vs. PFC — their roles in these results (paper text).** The two
+are layers of one lossless-RoCE deployment, not alternatives, and both
+are always on in our runs. DCQCN is the end-to-end control acting over
+round-trip timescales: the load sweep is DCQCN *succeeding* (queues
+short, small-op medians ~1.0, PFC dormant). PFC is the hop-by-hop
+last-resort backstop for the one case no end-to-end loop can catch: a
+synchronized burst that fills the buffer in less than a feedback
+round trip — which is precisely what the buffer-exceeding incast
+constructs (a smaller 8 × 1 MiB incast is absorbed by buffer+ECN with
+zero pauses). Removing PFC while keeping DCQCN (lossy fabric) would
+turn pause stalls into drops, and with this NIC generation's go-back-N
+recovery that is strictly worse; drop-based operation only becomes
+attractive with selective-repeat transports (IRN, Ultra Ethernet) —
+see the transport-attribution paragraph below. Note PFC pauses are per
+(ingress link, priority class), not per flow: the switch never
+"prefers" the incast over JigSaw — the incast senders are paused too;
+JigSaw suffers only because it shares the priority class, which is
+exactly why traffic-class isolation is the standard mitigation.
 
 **Saturating storm (4 ms period ⇒ aggregate demand ≈ link rate, 0.79 s,
 484k pause frames).** A wire blackout, reported as a blackout bound —
@@ -143,6 +204,54 @@ proactively: transports that deliver out of order within a connection
 where JigSaw currently relies on same-QP ordering (payload before
 trigger); message-level completions provide exactly that hook.
 
+## Per-app E2E sweep (`run_apps.sh`, prefix `e2e_`, figure `fig_congestion`)
+
+**What it is.** The 20 Vortex app traces replayed with their compute
+cycles modeled: `JIGSAW_COMPUTE_NS_PER_CYCLE = 4/6 ns`, i.e. cycles ×
+4 ns at the 250 MHz FPGA scaled by 6 to the Vortex-ASIC clock — the
+same cs6 convention and disclosure as the testbed cycles-scale sweep
+("compute scaled to the Vortex-ASIC clock, cycles/6, arXiv:2512.00053").
+With compute in the replay, an application's total time is END-TO-END,
+so per-app slowdowns vs. `e2e_load0` are honest app-level congestion
+numbers — this is the experiment that satisfies the
+apps-must-include-compute rule.
+
+**What stays modeled at zero, and the resulting bias.** Non-compute
+endpoint costs (controller processing, DMA engine, per-op setup) remain
+0 — we cannot measure endpoint behavior into a network simulator
+honestly. Consequence: the simulated communication *share* is slightly
+smaller than the real system's, so e2e slowdowns are mildly
+UNDERSTATED; the error is bounded by the (small) communication share
+and must be disclosed in one sentence.
+
+**Validation.** Idle per-app totals match testbed-derived predictions
+within a few percent (spmv 38.5 ms, transpose 43.0 ms, guassian
+50.7 ms, suite ~202 ms/run at the ASIC clock) — compute dominates, so
+the trace-exact cycles anchor the absolutes.
+
+**Scenarios.** Same topology/placement/loads/seeds; `JIGSAW_RUNS 2`,
+background `-t 0.9` (battery ~0.2 s/run must complete inside
+steady-state congestion; verify with
+`analyze.py --prefix e2e_ --bg-end 2.9`). No incast arm — the
+incast/PFC story lives in fig_dct.
+
+**Figure (`plot_experiments.py` → `fig_congestion`).** Single panel in
+the paper's E2E bar style (jigsaw-overall/plot_benchmarks.py): one
+group per app + trailing geomean group, one bar per load, log y, seed
+min-max whiskers, y = E2E slowdown; ratio annotations on the geomean
+group and the single worst bar. Expected reading: compute-heavy apps
+≈ 1.0×, comm-heavy apps visibly above — congestion barely moves
+compute-bound apps end-to-end, and fig_dct explains where the pain
+actually lives.
+
+**Results.** [PENDING — campaign launched Jul 23; write the numbers
+here and into REBUTTAL.md C.3 when it lands.]
+
+Robustness sentence (optional, no figure): rerun one load point with
+`CC_MODE 3` (HPCC) / `CC_MODE 7` (TIMELY) in the scenario config —
+expect HPCC-class CC to shrink the small-op queueing tails and leave
+the incast story unchanged.
+
 ## Methodology (paper text source)
 
 **Simulator.** We use the DCQCN authors' packet-level ns-3 simulator as
@@ -170,10 +279,13 @@ done/pending value is signaled out-of-band (simulated packets carry no
 payload data), with the host joining on the D2H stream frontier before
 acting on "done" — preserving the placement-ordering semantics of real RC.
 Status polling is strictly serialized, like the guest's blocking MMIO
-reads. All endpoint-local costs (staging copies, device DMA, compute) are
-set to 0, which models the **hardware JigSaw** (the controllers add no
-endpoint latency): measured slowdowns isolate what the *network* does to
-JigSaw's traffic pattern.
+reads. Endpoint-local costs are attributes on the replay apps: in the
+DCT benchmark and the zero-compute replay ALL of them (staging copies,
+device DMA, compute) are 0, which models the **hardware JigSaw** (the
+controllers add no endpoint latency) and isolates what the *network*
+does to JigSaw's traffic pattern; in the per-app E2E sweep only
+compute is nonzero (`ComputeNsPerCycle`, the disclosed ASIC clock —
+see its section above).
 
 **Scope: hardware JigSaw only.** The software-forwarder baseline is
 evaluated exclusively on the real testbed (its costs are CPU- and
@@ -184,23 +296,25 @@ network question, and both systems present the same traffic shape to
 the fabric — small control messages and bulk payloads on one RC
 connection — so the hardware-JigSaw replay covers it.
 
-Zero compute is a deliberate design choice, for two reasons. First, it
-makes every replayed event pure communication, so per-event slowdowns
-measure exactly what congestion does to JigSaw's wire pattern —
-undiluted by compute time. Second, back-to-back events give the maximum
-network duty cycle, so these results **upper-bound** JigSaw's congestion
-exposure for *any* accelerator speed: real compute gaps (measured on the
-testbed at 250 MHz FPGA and modeled at ASIC clocks) only thin the
-sustained load. This also keeps the simulation free of any
-accelerator-clock assumption — the accelerator-speed axis is evaluated
-on the testbed, where both endpoints are real.
+Zero compute (DCT benchmark) is a deliberate design choice, for two
+reasons. First, it makes every operation pure communication, so per-op
+slowdowns measure exactly what congestion does to JigSaw's wire
+pattern — undiluted by compute time. Second, back-to-back operations
+give the maximum network duty cycle, so DCT results **upper-bound**
+JigSaw's congestion exposure for *any* accelerator speed: real compute
+gaps only thin the sustained load. The DCT benchmark therefore carries
+no accelerator-clock assumption at all; the per-app E2E sweep is the
+one place a clock enters the simulation, and it uses the same
+disclosed Vortex-ASIC convention as the testbed cycles-scale sweep.
 
-**Workload.** All 20 Vortex OpenCL applications from the end-to-end
-evaluation (bfs … vecadd; 384 trace events; transfer sizes clamped and
-64 B-rounded identically to the testbed harness), converted from the
-testbed's `traces.hpp`. Applications replay sequentially, events
-back-to-back within an application, and the whole set is replayed 3× per
-scenario to sample different congestion phases.
+**Workload.** App sweeps: all 20 Vortex OpenCL applications from the
+end-to-end evaluation (bfs … vecadd; 384 trace events; transfer sizes
+clamped and 64 B-rounded identically to the testbed harness), converted
+from the testbed's `traces.hpp`. Applications replay sequentially,
+events back-to-back within an application; the set is replayed 3× per
+scenario in the zero-compute sweep and 2× in the e2e_ sweep to sample
+different congestion phases. DCT benchmark: the synthetic class trace
+(`gen_dct_trace.py`, round-robin interleaved).
 
 **Topology and placement.** k=4 fat-tree: 16 hosts, 20 switches, 1:1
 oversubscription. The JigSaw host (node 0) and device (node 15) sit in
@@ -218,13 +332,17 @@ the aggregate reaches steady state within a few inter-arrival times.
 Backgrounds are generated with fixed seeds (3 seeds per load level;
 same-seed flow files are byte-identical) and start 10 ms before the
 replay — several times the largest flow's drain time (~2.4 ms at 100 G)
-— so the replay observes steady-state congestion only. The incast scenario is deterministic and deliberately synchronized —
-all 12 senders fire at the same instant (that synchronization is what
-defines incast and overflows the buffer): 12 senders
-burst 4 MiB each every 4 ms into the host sharing the device's ToR;
-the 48 MiB aggregate burst exceeds the 32 MB shared buffer, engaging PFC
-pause propagation (a smaller 8×1 MiB incast stays below the dynamic
-thresholds and is absorbed by ECN/DCQCN alone).
+— so the replay observes steady-state congestion only. The incast
+scenarios are deterministic and deliberately synchronized — all 12
+senders fire at the same instant (that synchronization is what defines
+incast and overflows the buffer): 12 senders burst 4 MiB each into the
+host sharing the device's ToR; the 48 MiB aggregate exceeds the 32 MB
+shared buffer, engaging PFC pause propagation (a smaller 8×1 MiB incast
+stays below the dynamic thresholds and is absorbed by ECN/DCQCN alone).
+Two burst periods: **12 ms** (`dct_incast`, the reported periodic
+incast: ~4 ms drain + ~8 ms gap) and **4 ms** (`dct_incastsat`, the
+saturating storm: demand ≈ line rate, no gaps — reported as a blackout
+bound only; see the DCT results).
 
 **Metric.** Per-event slowdown: each replayed event's duration divided by
 the same event's duration in the uncongested baseline (joined by
@@ -238,20 +356,22 @@ logs as evidence the lossless machinery engaged.
 1:1 oversubscription.
 
 ```
-                 core:      32    33    34    35
-                            /\     \     \     \    (each agg pair connects
-                           /  \     \     \     \    to 2 cores: a0->32,33
-        agg:     24  25   26  27    28  29     30  31       a1->34,35)
-                 |\ /|    |\ /|     |\ /|      |\ /|
-                 | X |    | X |     | X |      | X |
-        edge:    16  17   18  19    20  21     22  23
-                 /\  /\   /\  /\    /\  /\     /\  /\
-      hosts:    0 1  2 3  4 5 6 7  8 9 10 11 12 13 14 15
-                ----pod0-- ---pod1--- ---pod2--- ---pod3---
-                ^JigSaw                              ^^
-                 host (node 0)            incast     JigSaw
-                                          target     device
-                                          (node 14)  (node 15)
+        core:         32      33          34      35
+                       `--------`----+----'--------'
+                                     |
+          every EVEN agg (24,26,28,30) -> cores {32,33}
+          every ODD  agg (25,27,29,31) -> cores {34,35}
+                                     |
+        agg:      24  25    26  27   |  28  29    30  31
+                  |\ /|     |\ /|    |  |\ /|     |\ /|
+                  | X |     | X |    |  | X |     | X |     (edge-agg:
+        edge:     16  17    18  19   |  20  21    22  23     full mesh
+                  /\  /\    /\  /\   |  /\  /\    /\  /\     per pod)
+        hosts:   0 1  2 3  4 5  6 7  | 8 9 10 11 12 13 14 15
+                 ---pod0--- ---pod1--|---pod2---- ---pod3---
+                 ^                                     ^  ^
+                 JigSaw host (0)          incast tgt (14) JigSaw device (15)
+                                          [both on edge 23]
 ```
 
 JigSaw placement: **host = node 0 (pod 0), device = node 15 (pod 3)** — the
@@ -278,19 +398,31 @@ comes from shared fabric queues on the edge/agg/core hops).
 ```
 
 - Background starts at t=2.0 s; JigSaw starts at t=2.01 s (10 ms warm-up).
-- `JIGSAW_RUNS 3`: the full Vortex trace (20 apps / 384 events) replayed
-  3× to sample different congestion phases.
-- `load0` = same topology and placement, empty flow file.
+- Battery repetitions: `JIGSAW_RUNS 3` (DCT + zero-compute replay),
+  `JIGSAW_RUNS 2` (e2e_ sweep, whose battery is ~0.2 s/run).
+- Background duration per sweep: `-t 0.2` (zero-compute replay),
+  `-t 0.5` (DCT), `-t 0.9` (e2e_) — each sized so the whole battery
+  completes inside steady-state congestion (guard-verified).
+- `*load0` = same topology and placement, empty flow file (one baseline
+  per sweep prefix).
 
-## Scenario 2: incast into the device's ToR (`incast`)
+## Scenario 2: incast into the device's ToR (`dct_incast` / `dct_incastsat`)
 
-The classic PFC-pressure pattern: 12 synchronized senders each burst 4 MiB
-to node 14 every 4 ms. The 48 MiB aggregate burst exceeds the 32 MB shared
-switch buffer, so this genuinely engages PFC pause propagation upstream —
-squeezing the JigSaw device's traffic on the same switch without any
-background flow touching the JigSaw nodes. (Sizing matters: 8×1 MiB stays
-under the dynamic thresholds and only exercises ECN/DCQCN — still a valid
-congestion scenario, but not a PFC demonstration.)
+The classic PFC-pressure pattern: 12 synchronized senders each burst
+4 MiB to node 14. The 48 MiB aggregate burst exceeds the 32 MB shared
+switch buffer, so this genuinely engages PFC pause propagation upstream
+— squeezing the JigSaw device's traffic on the same switch without any
+background flow touching the JigSaw nodes. (Sizing matters: 8×1 MiB
+stays under the dynamic thresholds and only exercises ECN/DCQCN —
+still a valid congestion scenario, but not a PFC demonstration.)
+Period matters even more: at a 12 ms period (`dct_incast`) bursts drain
+(~4 ms) and leave gaps — the classic periodic incast, reported with
+percentiles; at a 4 ms period (`dct_incastsat`) aggregate demand ≈
+line rate and the wire blacks out — reported as a blackout bound only,
+because the measured battery mostly completes after the storm (the
+steady-state guard catches this; the original app-trace `incast` run
+used the 4 ms period and its percentiles are superseded for the same
+reason).
 
 ```
    senders 1..13 ====\
@@ -313,48 +445,23 @@ Per scenario `mix/jigsaw/exp_<scenario>_*`:
   lossless machinery.
 - `fct.txt`, `qlen.txt` — stock flow-completion and queue-length logs.
 
-`analyze.py` prints: per-scenario median/p95/p99 event slowdown vs.
-`load0`, total replay time, PFC pause counts, and per-app median slowdowns.
+`analyze.py` prints: per-scenario median/p95/p99 event slowdown vs. the
+prefix's `load0`, PFC pause counts, and per-app median slowdowns
+(`--prefix e2e_` for the with-compute sweep, `--bg-end` for the
+steady-state guard); `analyze_dct.py` covers the `dct_*` scenarios.
+Both paper figures need numpy+matplotlib, e.g.
+`nix-shell -p "python3.withPackages (p: [p.numpy p.matplotlib])"`.
 
-## Supplementary figure (app-trace replay — not for the paper)
-
-Superseded as a paper figure by the DCT benchmark (apps without their
-compute must not be presented as app results). `plot_experiments.py`
-(bar style matches the paper's E2E figures, jigsaw-overall/
-plot_benchmarks.py; needs numpy+matplotlib, e.g.
-`nix-shell -p "python3.withPackages (p: [p.numpy p.matplotlib])"`):
-
-```
-python3 experiments/plot_experiments.py
-# -> experiments/fig_congestion.{png,pdf}   (ONE figure, two panels)
-```
-
-- **(a)** Per-application communication-time slowdown vs. background
-  load, grouped bars (one group per app + trailing geomean group, one
-  bar per load level, log y, seed min-max whiskers; ratio annotations
-  on the geomean group and the single worst bar). Same visual language
-  as the paper's per-app E2E figures, so the reader maps apps across
-  figures. Cross-pod placement makes this simultaneously the
-  multi-tier/cross-rack answer to review A.2.
-- **(b)** Incast under PFC pause pressure: per-event slowdown CDF,
-  90 % background load vs. the incast, p99 marked on both curves —
-  realistic-load tails vs. pathological pause storms in one panel.
-
-The pooled event percentiles and the per-event-class decomposition are
-reported as `analyze.py` tables (paper text), not figure panels.
-
-Robustness sentence (optional, no figure): rerun one load point with
-`CC_MODE 3` (HPCC) / `CC_MODE 7` (TIMELY) in the scenario config.
-
-## Results and conclusions (app-trace replay — SUPPORTING evidence)
+## Results and conclusions (zero-compute app replay — SUPPORTING evidence)
 
 Numbers from the seeded 3-seed sweep (`analyze.py` output); all endpoint
 costs 0 = hardware JigSaw wire behavior. For the paper these back the
 correctness claim and cross-check the DCT curves; per-app slowdown
-numbers are NOT paper results (see the scope note at the top). DCT
-results land in a section above this one once the campaign finishes.
+numbers are NOT paper results (see the scope note at the top — with
+compute they are the e2e_ sweep's job, and without compute they must
+not be shown as app results).
 
-### Background load sweep (panel (a) + analyze.py percentile table)
+### Background load sweep (analyze.py percentile table)
 
 **Observation.** The median event slowdown is nearly flat: 1.007 / 1.016 /
 1.026 / 1.030 at 30/50/70/90 % background load — the *typical* device
@@ -379,21 +486,16 @@ transfer events accumulate more exposures to tail RTTs (spmv 3.5×,
 dotproduct 1.7×, transpose 1.7× at 70 %), while apps dominated by few
 bulk transfers amortize them (guassian, blackscholes, bfs ≤ 1.03×).
 
-**Per-application view (fig_congestion panel (a)).**
-Event-level pooled percentiles weight applications by their event count —
-guassian alone contributes 68 % of the samples — so we also report each
-application's *total communication time* slowdown, weighting every app
-equally: geomean 1.65× / 1.85× / 2.0× / 2.5× at 30/50/70/90 % load,
-ranging from ~1.1× (bulk-transfer apps) to 11× (spmv, many small
-transfers). The two views are consistent: an application's total is the
-*sum* of its events, and sums are dominated by exactly the tail events
-that percentiles marginalize. Important framing: with endpoint costs at
-0, these totals are the **device-interaction (communication) component
-only** — end-to-end application slowdown is this number diluted by the
-application's compute time, so for compute-bound workloads (the paper's
-population) the end-to-end impact is far smaller. The simulation bounds
-the communication-component inflation; the compute-boundedness argument
-bounds its end-to-end effect.
+**Per-application view (analyze.py table; INTERNAL — not a paper
+figure).** Event-level pooled percentiles weight applications by their
+event count — guassian alone contributes 68 % of the samples — so we
+also computed each application's *total communication time* slowdown,
+weighting every app equally: geomean 1.65× / 1.85× / 2.0× / 2.5× at
+30/50/70/90 % load, ranging from ~1.1× (bulk-transfer apps) to 11×
+(spmv, many small transfers). With endpoint costs at 0 these totals are
+the communication component only, so they are NOT app results — the
+per-app paper figure comes from the e2e_ sweep (compute included);
+these numbers serve as its communication-side cross-check.
 
 **Takeaway.** *On a congested three-tier RoCE fabric governed by DCQCN,
 hardware JigSaw's median interaction latency is within 3 % of the
@@ -434,7 +536,7 @@ its event mix (guassian = almost all bundles -> bounded latency tail;
 spmv/kmeans = bulk-dominated -> throttling tail), and a single app
 would sample only one mechanism.
 
-### Panel (b): incast / PFC pause pressure
+### Saturating incast (app-trace run) — SUPERSEDED
 
 > **SUPERSEDED (Jul 23).** The DCT campaign's steady-state guard showed
 > this scenario (4 ms period = continuous link-rate demand) blacks out

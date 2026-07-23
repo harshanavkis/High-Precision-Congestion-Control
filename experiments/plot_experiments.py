@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Plot the per-application E2E congestion figure (single panel).
+"""Plot the per-application congestion figures, in the paper's house
+style (jigsaw-overall/plot_benchmarks.py: pastel black-edged hatched
+bars, log y, rotated ratio annotations, "Lower is better").
 
-Grouped bars in the paper's E2E-figure style (jigsaw-overall/
-plot_benchmarks.py): one group per application plus a trailing geomean
-group, one bar per background load, log y. Bar height is the across-seed
-mean of the app's total replay-time slowdown vs. the uncongested run;
-whiskers span the seed min-max. Only the geomean group (and the single
-worst bar) carry ratio annotations.
+Bars are slowdowns vs. the same sweep's uncongested run — the
+uncongested reference is the 1.0 line (user decision Jul 23; the
+baseline is NOT a bar series). One group per app + trailing geomean
+group, one bar per background load, seed min-max whiskers; rotated
+ratio annotations on the geomean group and the single worst bar.
 
-Meant for the e2e_ sweep (run_apps.sh: compute cycles modeled at the
-Vortex-ASIC clock), where app totals are END-TO-END times — per the
-no-compute-no-app-results rule, do not use this figure with the
-zero-compute app sweep. The incast/PFC story lives in fig_dct.
+Two variants over the same layout (the pair visualizes the compute-
+dilution argument):
+  fig_congestion_comm  zero-compute sweep  -> "Comm. slowdown"
+  fig_congestion       e2e_ sweep          -> "E2E slowdown"
 
 Usage: python3 experiments/plot_experiments.py [--dir simulation/mix/jigsaw]
-       [--prefix e2e_] [--loads 30,50,70,90] [--out experiments/fig_congestion]
+       [--loads 30,50,70,90]
 """
 import argparse
 import glob
@@ -31,15 +32,15 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import read_events, family_of
 
-# ===== FONT AND STYLE SETTINGS (as in jigsaw-overall/plot_benchmarks.py) =====
+# ===== FONT AND STYLE SETTINGS (plot_benchmarks.py plot_app_performance) =====
 FONT_SIZE = 10
 FS = {
-    'label': 20,
-    'tick': 17,
-    'legend': 16,
-    'annotation': 15,
+    'label': 16,
+    'tick': 16,
+    'legend': 15,
+    'annotation': 12,
 }
-FIGURE_SIZE = (16.0, 3.8)
+FIGURE_SIZE = (16.0, 4.0)
 
 # seaborn pastel palette values (hardcoded so the sim env only needs
 # numpy+matplotlib), same family as plot_benchmarks.py bar colors
@@ -83,17 +84,23 @@ def gmean(vals):
     return float(np.exp(np.mean(np.log(np.asarray(vals)))))
 
 
-def plot_app_bars(ax, directory, base, prefix, loads):
+# not part of the paper's benchmark suite (the paper's 19 apps)
+EXCLUDE_APPS = {'oclprintf'}
+
+
+def plot_app_bars(ax, directory, base, prefix, loads, ylabel):
     per_load = {l: app_total_slowdowns(directory, base,
                                        '%sload%d' % (prefix, l))
                 for l in loads}
-    apps = sorted(per_load[loads[-1]],
+    apps = sorted((a for a in per_load[loads[-1]]
+                   if a not in EXCLUDE_APPS),
                   key=lambda a: statistics.mean(per_load[loads[-1]][a]))
     groups = apps + ['geomean']
     x = np.arange(len(groups))
     bar_width = min(0.2, 0.85 / len(loads))
 
     tallest = (None, 0.0)  # (bar, value) of the single worst bar
+    geo = {}
     for i, l in enumerate(loads):
         means, lo, hi = [], [], []
         for a in apps:
@@ -103,6 +110,7 @@ def plot_app_bars(ax, directory, base, prefix, loads):
             lo.append(m - min(v))
             hi.append(max(v) - m)
         g = gmean([statistics.mean(per_load[l][a]) for a in apps])
+        geo[l] = g
         means.append(g)
         lo.append(0.0)
         hi.append(0.0)
@@ -111,13 +119,13 @@ def plot_app_bars(ax, directory, base, prefix, loads):
                       color=LOAD_COLORS[l], hatch=LOAD_HATCHES[l],
                       edgecolor='black', linewidth=1,
                       error_kw=dict(elinewidth=1, capsize=2))
-        # stagger annotation rows per load (as in plot_benchmarks.py) so
-        # the four geomean ratios don't print on top of each other
-        ax.annotate('%.2fx' % g,
-                    xy=(bars[-1].get_x() + bars[-1].get_width() / 2, g),
-                    xytext=(0, 3 + i * (FS['annotation'] + 4)),
-                    textcoords='offset points',
-                    ha='center', va='bottom', fontsize=FS['annotation'])
+        # geomean ratio above its own bar, rotated 90
+        ax.annotate('%.2fx' % geo[l],
+                    xy=(bars[-1].get_x() + bars[-1].get_width() / 2,
+                        geo[l]),
+                    xytext=(0, 4), textcoords='offset points',
+                    ha='center', va='bottom', rotation=90,
+                    fontsize=FS['annotation'])
         if max(means[:-1]) > tallest[1]:
             j = means.index(max(means[:-1]))
             tallest = (bars[j], max(means[:-1]))
@@ -125,8 +133,16 @@ def plot_app_bars(ax, directory, base, prefix, loads):
                 xy=(tallest[0].get_x() + tallest[0].get_width() / 2,
                     tallest[1]),
                 xytext=(0, 3), textcoords='offset points',
-                ha='center', va='bottom', fontsize=FS['annotation'])
+                ha='center', va='bottom', rotation=90,
+                fontsize=FS['annotation'])
+    # house direction label (plot_benchmarks.py): centered above the
+    # axes, navy, bold
+    ax.text(0.5, 1.0, '(Lower is better ↓)', transform=ax.transAxes,
+            ha='center', va='bottom', fontsize=FS['legend'],
+            color='navy', fontweight='bold', clip_on=False)
 
+    # uncongested reference: the 1.0 line (NOT a bar series)
+    ax.set_xlim(-0.6, len(groups) - 0.1)
     ax.axhline(1.0, color='gray', linewidth=1, zorder=0)
     ax.axvline(len(apps) - 0.5, color='gray', linewidth=1,
                linestyle='--', alpha=0.7)
@@ -135,32 +151,45 @@ def plot_app_bars(ax, directory, base, prefix, loads):
                        fontsize=FS['tick'])
     ax.tick_params(axis='y', labelsize=FS['tick'])
     ax.set_yscale('log')
-    ax.set_ylim(bottom=0.9, top=max(tallest[1], 1.0) * 2.6)
-    ax.set_ylabel('E2E slowdown', fontsize=FS['label'])
+    ax.set_ylim(bottom=0.9, top=max(tallest[1], 1.0) * 3.6)
+    ax.set_ylabel(ylabel, fontsize=FS['label'])
     ax.grid(True, alpha=0.3, axis='y', color='gray', linestyle='-')
     ax.set_axisbelow(True)
     ax.legend(loc='upper left', ncol=len(loads), frameon=True,
               fontsize=FS['legend'], columnspacing=1.2, handlelength=1.4)
 
 
+# The per-app congestion story is a PAIR of single-panel figures over the
+# same apps/x-axis: the communication component alone (zero-compute
+# sweep) and true end-to-end (e2e_ sweep, compute at the ASIC clock) —
+# side by side they visualize the compute-dilution argument.
+VARIANTS = [
+    ('', 'Comm. slowdown', 'experiments/fig_congestion_comm'),
+    ('e2e_', 'E2E slowdown', 'experiments/fig_congestion'),
+]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="simulation/mix/jigsaw")
-    ap.add_argument("--prefix", default="e2e_")
     ap.add_argument("--loads", default="30,50,70,90")
-    ap.add_argument("--out", default="experiments/fig_congestion")
     args = ap.parse_args()
 
     loads = [int(l) for l in args.loads.split(",")]
-    base = read_events(os.path.join(args.dir,
-                                    "exp_%sload0_events.txt" % args.prefix))
-
-    fig, ax = plt.subplots(figsize=FIGURE_SIZE)
-    plot_app_bars(ax, args.dir, base, args.prefix, loads)
-    plt.tight_layout()
-    plt.savefig(args.out + ".png", dpi=300, bbox_inches='tight')
-    plt.savefig(args.out + ".pdf", bbox_inches='tight')
-    print("wrote %s.{png,pdf}" % args.out)
+    for prefix, ylabel, out in VARIANTS:
+        base_path = os.path.join(args.dir,
+                                 "exp_%sload0_events.txt" % prefix)
+        if not os.path.exists(base_path):
+            print("skip %s (no %s)" % (out, os.path.basename(base_path)))
+            continue
+        base = read_events(base_path)
+        fig, ax = plt.subplots(figsize=FIGURE_SIZE)
+        plot_app_bars(ax, args.dir, base, prefix, loads, ylabel)
+        plt.tight_layout()
+        plt.savefig(out + ".png", dpi=300, bbox_inches='tight')
+        plt.savefig(out + ".pdf", bbox_inches='tight')
+        print("wrote %s.{png,pdf}" % out)
+        plt.close(fig)
 
 
 if __name__ == "__main__":

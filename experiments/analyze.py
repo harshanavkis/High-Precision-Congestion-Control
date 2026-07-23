@@ -26,6 +26,8 @@ def read_event_kinds(path):
             if line.startswith("#") or not line.strip():
                 continue
             p = line.split()
+            if len(p) < 11:
+                continue  # truncated line (in-flight or killed run)
             out[(p[0], int(p[1]), int(p[2]))] = int(p[3])
     return out
 
@@ -41,6 +43,8 @@ def read_events(path):
             if line.startswith("#") or not line.strip():
                 continue
             p = line.split()
+            if len(p) < 11:
+                continue  # truncated line (in-flight or killed run)
             out[(p[0], int(p[1]), int(p[2]))] = int(p[9])
     return out
 

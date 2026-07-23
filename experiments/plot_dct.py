@@ -26,8 +26,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyze_dct import (SIZES, class_of, read_events, pct, family_of,
-                         family_sort_key)
+from analyze_dct import (SIZES, class_of, read_events, base_lookup, pct,
+                         family_of, family_sort_key)
 
 FONT_SIZE = 10
 FS = {
@@ -58,12 +58,14 @@ def family_members(directory, family):
 
 def class_slowdowns(directory, base, family):
     """{class: sorted slowdowns pooled over the family's seeds}"""
+    base0 = base_lookup(base)
     out = {}
     for sc in family_members(directory, family):
         ev = read_events(os.path.join(directory, "exp_%s_events.txt" % sc))
         for k, (cls, dur, _) in ev.items():
-            if k in base and base[k][1] > 0:
-                out.setdefault(cls, []).append(dur / base[k][1])
+            b = base0.get((k[0], k[2]), 0)
+            if b > 0:
+                out.setdefault(cls, []).append(dur / b)
     return {c: sorted(v) for c, v in out.items()}
 
 
@@ -101,24 +103,30 @@ def plot_direction(ax, per_load, loads, prefix, with_mmio, title):
     ax.set_title(title, fontsize=FS['label'])
 
 
+SIZE_COLORS = {4096: 'tab:blue', 16384: 'tab:green', 65536: 'tab:orange',
+               262144: 'tab:red', 1048576: 'tab:purple'}
+
+
 def plot_cdf(ax, directory, base, title):
-    for fam, color, label, off, align in [
-            ('dct_load90', '#7d54b2', '90% load', (8, -14), 'left'),
-            ('dct_incast', '#d62728', 'periodic incast (PFC)',
-             (-8, -16), 'right')]:
-        pooled = sorted(sum(class_slowdowns(directory, base, fam).values(),
-                            []))
-        if not pooled:
-            continue
-        y = np.arange(1, len(pooled) + 1) / len(pooled)
-        ax.plot(pooled, y, label=label, color=color, linewidth=2.5)
-        p99 = pct(pooled, 0.99)
-        ax.plot([p99], [0.99], marker='o', color=color, markersize=8,
-                markeredgecolor='k', zorder=5)
-        ax.annotate('p99 %.0fx' % p99 if p99 >= 10 else 'p99 %.1fx' % p99,
-                    xy=(p99, 0.99), xytext=off,
-                    textcoords='offset points', ha=align,
-                    fontsize=FS['annotation'], color=color)
+    """Full per-class split of the periodic-incast CDF: one curve per
+    operation class — mmio black; color = size, solid = H2D,
+    dashed = D2H."""
+    cls_slow = class_slowdowns(directory, base, 'dct_incast')
+
+    def curve(cls, color, ls, label, lw=2):
+        vals = cls_slow.get(cls, [])
+        if not vals:
+            return
+        y = np.arange(1, len(vals) + 1) / len(vals)
+        ax.plot(vals, y, label=label, color=color, linestyle=ls,
+                linewidth=lw, alpha=0.9)
+
+    curve('mmio', 'black', '-', 'mmio', lw=2.5)
+    for s in SIZES:
+        lbl = '%dK' % (s // 1024) if s < 1048576 else '1M'
+        curve('h2d_%dK' % (s // 1024), SIZE_COLORS[s], '-', 'h2d %s' % lbl)
+        curve('d2h_%dK' % (s // 1024), SIZE_COLORS[s], '--', 'd2h %s' % lbl)
+
     ax.set_xscale('log')
     ax.set_xlabel('DCT slowdown', fontsize=FS['label'])
     ax.set_ylabel('CDF', fontsize=FS['label'])
@@ -126,7 +134,9 @@ def plot_cdf(ax, directory, base, title):
     ax.tick_params(axis='both', labelsize=FS['tick'])
     ax.grid(True, which='both', linestyle=':', linewidth=0.8, alpha=0.6)
     ax.set_axisbelow(True)
-    ax.legend(loc='lower right', frameon=True, fontsize=FS['legend'])
+    ax.legend(loc='lower right', frameon=True, fontsize=FS['legend'] - 3,
+              ncol=2, columnspacing=0.8, handlelength=1.6,
+              labelspacing=0.25)
     ax.set_title(title, fontsize=FS['label'])
 
 

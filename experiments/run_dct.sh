@@ -36,7 +36,12 @@ python2 experiments/gen_dct_trace.py -r $REPS -o $MIX/trace_dct.txt
 # uncongested samples (analyze_dct.py's guard catches this). The gapped
 # variant is the classic incast: ops in gaps are untouched, ops
 # overlapping a burst stall for up to its drain time.
-python2 experiments/gen_incast.py -m 12 -s 4194304 -p 0.012 -t 2.0 -d 0.4 \
+# 0.8 s of bursts + a 12-run battery (vs 3 elsewhere): the periodic
+# incast is cheap to simulate and per-class tails need dense sampling
+# (600 samples/class); the analyzers join the baseline by (rep, event) —
+# exact because the idle fabric is deterministic — so extra runs need no
+# matching baseline runs.
+python2 experiments/gen_incast.py -m 12 -s 4194304 -p 0.012 -t 2.0 -d 0.8 \
 	--target 14 -o $MIX/bg_dct_incast.txt
 
 # Saturating storm variant (blackout bound, reported as stall/blackout
@@ -83,6 +88,7 @@ for L in $LOADS; do
 done
 
 write_config dct_incast mix/jigsaw/bg_dct_incast.txt
+sed -i "s|JIGSAW_RUNS .*|JIGSAW_RUNS 12|" $MIX/config_exp_dct_incast.txt
 run_one dct_incast
 
 write_config dct_incastsat mix/jigsaw/bg_dct_incastsat.txt
