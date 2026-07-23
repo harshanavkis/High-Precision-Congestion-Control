@@ -33,6 +33,13 @@ FS = {
 }
 FIGURE_SIZE = (16.0, 3.8)
 
+# app order of the paper's E2E figures (jigsaw-overall
+# E2E_App_Performance*), so readers map apps across figures
+APP_ORDER = ['lbm', 'blackscholes', 'transpose', 'nearn', 'stencil',
+             'vecadd', 'sgemm3', 'bfs', 'kmeans', 'dotproduct',
+             'sgemm2', 'guassian', 'sgemm', 'saxpy', 'spmv', 'conv3',
+             'sfilter', 'psort', 'psum']
+
 SERIES = [
     ("a2_1sw", "1-switch", '#a1c9f4', ''),
     ("e2e_load0", "fat-tree (3-tier cross-pod)", '#8de5a1', '\\\\'),
@@ -52,8 +59,8 @@ def main():
                                           "exp_%s_events.txt" % sc))
               for sc, _l, _c, _h in SERIES}
     base = totals[SERIES[0][0]]
-    apps = sorted(set.intersection(*[set(t) for t in totals.values()]),
-                  key=lambda a: base[a], reverse=True)
+    present = set.intersection(*[set(t) for t in totals.values()])
+    apps = [a for a in APP_ORDER if a in present]
     groups = apps + ['geomean']
     x = np.arange(len(groups))
     bar_width = 0.34
@@ -86,7 +93,7 @@ def main():
                        fontsize=FS['tick'])
     ax.tick_params(axis='y', labelsize=FS['tick'])
     ax.set_yscale('log')
-    ax.set_ylim(top=top * 8.0)  # headroom for the rotated annotations
+    ax.set_ylim(top=top * 25.0)  # headroom: annotations must clear the legend
     ax.set_ylabel('Execution Time [us]', fontsize=FS['label'])
     ax.grid(True, alpha=0.3, axis='y', color='gray', linestyle='-')
     ax.set_axisbelow(True)

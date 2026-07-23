@@ -84,6 +84,13 @@ def gmean(vals):
     return float(np.exp(np.mean(np.log(np.asarray(vals)))))
 
 
+# app order of the paper's E2E figures (jigsaw-overall
+# E2E_App_Performance*), so readers map apps across figures
+APP_ORDER = ['lbm', 'blackscholes', 'transpose', 'nearn', 'stencil',
+             'vecadd', 'sgemm3', 'bfs', 'kmeans', 'dotproduct',
+             'sgemm2', 'guassian', 'sgemm', 'saxpy', 'spmv', 'conv3',
+             'sfilter', 'psort', 'psum']
+
 # not part of the paper's benchmark suite (the paper's 19 apps)
 EXCLUDE_APPS = {'oclprintf'}
 
@@ -92,9 +99,8 @@ def plot_app_bars(ax, directory, base, prefix, loads, ylabel):
     per_load = {l: app_total_slowdowns(directory, base,
                                        '%sload%d' % (prefix, l))
                 for l in loads}
-    apps = sorted((a for a in per_load[loads[-1]]
-                   if a not in EXCLUDE_APPS),
-                  key=lambda a: statistics.mean(per_load[loads[-1]][a]))
+    present = {a for a in per_load[loads[-1]] if a not in EXCLUDE_APPS}
+    apps = [a for a in APP_ORDER if a in present]
     groups = apps + ['geomean']
     x = np.arange(len(groups))
     bar_width = min(0.2, 0.85 / len(loads))
