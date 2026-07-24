@@ -36,7 +36,7 @@ FS = {
     'legend': 14,
     'annotation': 14,
 }
-FIGURE_SIZE = (21.0, 4.4)
+FIGURE_SIZE = (21.0, 3.4)
 
 LOAD_COLORS = {30: 'tab:blue', 50: 'tab:green', 70: 'tab:orange',
                90: 'tab:red'}
