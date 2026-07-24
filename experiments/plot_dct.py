@@ -36,7 +36,7 @@ FS = {
     'legend': 14,
     'annotation': 14,
 }
-FIGURE_SIZE = (21.0, 3.4)
+FIGURE_SIZE = (21.0, 2.4)
 
 LOAD_COLORS = {30: 'tab:blue', 50: 'tab:green', 70: 'tab:orange',
                90: 'tab:red'}
@@ -91,7 +91,7 @@ def plot_direction(ax, per_load, loads, prefix, with_mmio, title):
                     alpha=0.9)
     ax.axhline(1.0, color='gray', linewidth=1, zorder=0)
     ax.set_yscale('log')
-    ax.set_ylim(top=top * 2.2)
+    ax.set_ylim(top=top * 3.5)
     ax.set_xticks(list(xs))
     ax.set_xticklabels(labels, fontsize=FS['tick'])
     ax.minorticks_off()
@@ -169,8 +169,9 @@ def main():
                 plt.Line2D([], [], color='gray', linestyle='--', linewidth=2,
                            label='p99')]
     ax_a.legend(handles=handles, loc='upper left', frameon=True,
-                fontsize=FS['legend'] - 1, ncol=2, columnspacing=0.9,
-                handlelength=1.6, borderaxespad=0.3)
+                fontsize=FS['legend'] - 3, ncol=3, columnspacing=0.6,
+                handlelength=1.1, borderaxespad=0.2, labelspacing=0.2,
+                handletextpad=0.4)
     plot_cdf(ax_c, args.dir, base, '(c) DCT slowdown under periodic incast')
     plt.savefig(args.out + ".png", dpi=300, bbox_inches='tight')
     plt.savefig(args.out + ".pdf", bbox_inches='tight')
