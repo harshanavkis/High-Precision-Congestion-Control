@@ -31,7 +31,7 @@ FS = {
     'legend': 15,
     'annotation': 11,
 }
-FIGURE_SIZE = (16.0, 3.8)
+FIGURE_SIZE = (16.0, 3.5)
 
 # app order of the paper's E2E figures (jigsaw-overall
 # E2E_App_Performance*), so readers map apps across figures
@@ -93,11 +93,11 @@ def main():
                        fontsize=FS['tick'])
     ax.tick_params(axis='y', labelsize=FS['tick'])
     ax.set_yscale('log')
-    ax.set_ylim(top=top * 25.0)  # headroom: annotations must clear the legend
+    ax.set_ylim(top=top * 16.0)  # headroom: annotations must clear the legend
     ax.set_ylabel('Execution Time [us]', fontsize=FS['label'])
     ax.grid(True, alpha=0.3, axis='y', color='gray', linestyle='-')
     ax.set_axisbelow(True)
-    ax.legend(loc='upper right', ncol=len(SERIES), frameon=True,
+    ax.legend(loc='upper right', ncol=1, frameon=True,
               fontsize=FS['legend'], columnspacing=1.0, handlelength=1.3)
     ax.text(0.5, 0.97, '(Lower is better ↓)', transform=ax.transAxes,
             ha='center', va='top', fontsize=FS['legend'],
