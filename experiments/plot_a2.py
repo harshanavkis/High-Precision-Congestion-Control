@@ -99,8 +99,8 @@ def main():
     ax.set_axisbelow(True)
     ax.legend(loc='upper right', ncol=len(SERIES), frameon=True,
               fontsize=FS['legend'], columnspacing=1.0, handlelength=1.3)
-    ax.text(0.015, 0.97, '(Lower is better ↓)', transform=ax.transAxes,
-            ha='left', va='top', fontsize=FS['legend'],
+    ax.text(0.5, 0.97, '(Lower is better ↓)', transform=ax.transAxes,
+            ha='center', va='top', fontsize=FS['legend'],
             color='navy', fontweight='bold')
 
     plt.tight_layout()
