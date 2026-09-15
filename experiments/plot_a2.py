@@ -89,8 +89,9 @@ def main():
                linestyle='--', alpha=0.7)
     ax.set_xlim(-0.6, len(groups) - 0.4)
     ax.set_xticks(x)
-    ax.set_xticklabels(groups, rotation=45, ha='right',
-                       fontsize=FS['tick'])
+    # The Vortex suite spells this app 'guassian'; fix the label only.
+    ax.set_xticklabels([{'guassian': 'gaussian'}.get(g, g) for g in groups],
+                       rotation=45, ha='right', fontsize=FS['tick'])
     ax.tick_params(axis='y', labelsize=FS['tick'])
     ax.set_yscale('log')
     ax.set_ylim(top=top * 16.0)  # headroom: annotations must clear the legend
