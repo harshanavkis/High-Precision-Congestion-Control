@@ -160,14 +160,13 @@ def main():
                    '(a) H2D slowdown under constant load')
     plot_direction(ax_b, per_load, loads, 'd2h', False,
                    '(b) D2H slowdown under constant load')
-    # one shared legend: colors = loads, linestyle = stat
-    handles = [plt.Line2D([], [], color=LOAD_COLORS[l], marker='o',
-                          markeredgecolor='k', linewidth=2,
+    # one shared legend: colors = loads, linestyle + marker = stat
+    handles = [plt.Line2D([], [], color=LOAD_COLORS[l], linewidth=2,
                           label='%d%% load' % l) for l in loads]
     handles += [plt.Line2D([], [], color='gray', linestyle='-', linewidth=2,
-                           label='median'),
+                           marker='o', markeredgecolor='k', label='median'),
                 plt.Line2D([], [], color='gray', linestyle='--', linewidth=2,
-                           label='p99')]
+                           marker='^', markeredgecolor='k', label='p99')]
     ax_a.legend(handles=handles, loc='upper left', frameon=True,
                 fontsize=FS['legend'] - 3, ncol=3, columnspacing=0.6,
                 handlelength=1.1, borderaxespad=0.2, labelspacing=0.2,
