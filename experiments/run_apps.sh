@@ -19,6 +19,8 @@ cd "$(dirname "$0")/.."
 SIM=simulation
 MIX=$SIM/mix/jigsaw
 LOADS="${@:-30 50 70 90}"
+# "idle": only the idle fat-tree run (e2e_load0), the reference of the topology figure
+[ "$LOADS" = idle ] && LOADS=""
 SEEDS="${SEEDS:-1 2 3}"
 BG_HOSTS="1,2,3,4,5,6,7,8,9,10,11,12,13,14"
 # 4 ns/cycle (250 MHz FPGA) / 6 = Vortex-ASIC clock (arXiv:2512.00053)
