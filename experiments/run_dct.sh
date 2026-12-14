@@ -12,6 +12,7 @@
 # Run inside nix-shell (needs python2 for waf/generators):
 #   nix-shell --run "experiments/run_dct.sh [loads...]"
 #   SEEDS="1 2 3" nix-shell --run "experiments/run_dct.sh 30 50 70 90"
+#   PARALLEL=1 nix-shell --run "experiments/run_dct.sh"   (all scenarios at once)
 #
 # Outputs per scenario: mix/jigsaw/exp_dct_<scenario>_events.txt.
 # Analyze with: python3 experiments/analyze_dct.py
@@ -67,7 +68,17 @@ write_config () { # $1 = scenario name, $2 = flow file
 	    $MIX/config_calib.txt > $MIX/config_exp_$1.txt
 }
 
+# PARALLEL=1 runs all scenarios at once (they are independent and their
+# backgrounds are seeded), calling the built binary directly as run_a2.sh
+# does; waf --run takes a lock and would serialize them.
 run_one () { # $1 = scenario name
+	if [ "${PARALLEL:-0}" = 1 ]; then
+		echo "=== scenario $1: started ==="
+		( cd $SIM && LD_LIBRARY_PATH=build ./build/scratch/jigsaw \
+			"mix/jigsaw/config_exp_$1.txt" > "mix/jigsaw/log_$1.txt" 2>&1
+		  echo "=== scenario $1: done ($(tail -2 mix/jigsaw/log_$1.txt | head -1)) ===" ) &
+		return
+	fi
 	echo "=== scenario $1 ==="
 	(cd $SIM && python2 ./waf --run "scratch/jigsaw mix/jigsaw/config_exp_$1.txt" 2>&1 | tail -2)
 }
@@ -94,4 +105,5 @@ run_one dct_incast
 write_config dct_incastsat mix/jigsaw/bg_dct_incastsat.txt
 run_one dct_incastsat
 
+wait
 echo "=== done; analyze with: python3 experiments/analyze_dct.py ==="
